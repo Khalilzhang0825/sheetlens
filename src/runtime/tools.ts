@@ -11,6 +11,7 @@ import {
   type NormalizeRegionParams,
   type PeekRegionData,
   type PeekRegionParams,
+  type PrimitiveToolName,
   type QueryCanonicalData,
   type QueryCanonicalParams,
   type RequestClarificationData,
@@ -24,10 +25,18 @@ import { WorkerError, type WorkerSupervisor } from "../worker/supervisor.js";
 import { ClarificationError, type ClarificationHandler } from "./clarification.js";
 import type { SessionLedger } from "./ledger.js";
 
+export const CRITIC_READONLY_TOOLS = [
+  "inspect_workbook",
+  "search_workbook",
+  "peek_region",
+  "query_canonical",
+] as const satisfies readonly PrimitiveToolName[];
+
 export interface SheetLensToolDeps {
   supervisor: WorkerSupervisor;
   ledger: SessionLedger;
-  clarificationHandler: ClarificationHandler;
+  clarificationHandler?: ClarificationHandler;
+  toolNames?: readonly PrimitiveToolName[];
 }
 
 export interface SheetLensToolDetails {
@@ -309,6 +318,12 @@ export function createSheetLensTools(deps: SheetLensToolDeps): AgentTool<any, Sh
     outputSchema: TOOL_CONTRACT_SCHEMAS.request_clarification.outputSchema,
     executionMode: "sequential",
     execute: async (toolCallId, params: RequestClarificationParams, signal) => {
+      if (!deps.clarificationHandler) {
+        return toAgentToolResult(
+          "request_clarification",
+          makeErrorEnvelope(ERROR_CODES.RUNTIME_ONLY_TOOL, "ClarificationHandler is not configured for this agent"),
+        );
+      }
       try {
         const res = await deps.clarificationHandler.requestClarification(
           {
@@ -342,7 +357,7 @@ export function createSheetLensTools(deps: SheetLensToolDeps): AgentTool<any, Sh
     },
   };
 
-  return [
+  const allTools: AgentTool<any, SheetLensToolDetails>[] = [
     inspectWorkbookTool,
     searchWorkbookTool,
     peekRegionTool,
@@ -351,4 +366,21 @@ export function createSheetLensTools(deps: SheetLensToolDeps): AgentTool<any, Sh
     exportDeliverableTool,
     requestClarificationTool,
   ];
+
+  if (!deps.toolNames) {
+    return allTools;
+  }
+  const allow = new Set<string>(deps.toolNames);
+  return allTools.filter((t) => allow.has(t.name));
+}
+
+export function createReadOnlyCriticTools(deps: {
+  supervisor: WorkerSupervisor;
+  ledger: SessionLedger;
+}): AgentTool<any, SheetLensToolDetails>[] {
+  return createSheetLensTools({
+    supervisor: deps.supervisor,
+    ledger: deps.ledger,
+    toolNames: CRITIC_READONLY_TOOLS,
+  });
 }

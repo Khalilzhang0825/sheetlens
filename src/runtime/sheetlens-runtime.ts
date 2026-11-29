@@ -9,6 +9,7 @@ import {
 import type { Api, AssistantMessage, Model, ToolResultMessage } from "@earendil-works/pi-ai";
 import {
   ERROR_CODES,
+  type CriticVerdictRecord,
   type ExportDeliverableParams,
   type NormalizeRegionParams,
   type PeekRegionData,
@@ -18,6 +19,14 @@ import {
 } from "../contracts.js";
 import { WorkerSupervisor, type WorkerSupervisorOptions } from "../worker/supervisor.js";
 import type { ClarificationHandler } from "./clarification.js";
+import {
+  buildVerificationPacket,
+  DEFAULT_CRITIC_MAX_STEPS,
+  DEFAULT_MAX_CRITIC_RETRIES,
+  formatCriticRetryPrompt,
+  runIndependentCritic,
+  type IndependentCriticResult,
+} from "./critic.js";
 import { SessionLedger, type MechanicalAuditTrailer } from "./ledger.js";
 import { extractReportQueryIds, extractSqlTables } from "./sql-tables.js";
 import { createSheetLensTools, type SheetLensToolDetails } from "./tools.js";
@@ -60,6 +69,18 @@ export interface SheetLensRuntimeOptions {
   systemPrompt?: string;
   getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
   supervisorOptions?: Omit<WorkerSupervisorOptions, "sessionDir" | "workbookPath">;
+  verify?: boolean;
+  maxCriticRetries?: number;
+  criticModel?: Model<Api>;
+  criticStreamFn?: StreamFn;
+  criticMaxSteps?: number;
+  criticSystemPrompt?: string;
+  onCriticEvent?: (event: AgentEvent) => void | Promise<void>;
+}
+
+export interface SheetLensRunOptions {
+  verify?: boolean;
+  maxCriticRetries?: number;
 }
 
 export interface SheetLensRunResult {
@@ -71,6 +92,8 @@ export interface SheetLensRunResult {
   messages: AgentMessage[];
   turnCount: number;
   hitTurnCap: boolean;
+  criticVerdicts: CriticVerdictRecord[];
+  criticResults: IndependentCriticResult[];
 }
 
 function extractTextFromAssistant(message: AssistantMessage | undefined): string {
@@ -103,8 +126,29 @@ export function formatAuditTrailerMarkdown(trailer: MechanicalAuditTrailer): str
     `- gate_overrides: ${trailer.gate_overrides.length}`,
     `- reconciliation_mismatches: ${trailer.reconciliation_mismatches.length}`,
     `- ambiguity_points: ${trailer.ambiguity_points.length}`,
+    `- critic_verdicts: ${trailer.critic_verdicts.length}`,
     `- critic_unresolved_conflict: \`${String(trailer.critic_unresolved_conflict)}\``,
   ];
+
+  if (trailer.critic_verdicts.length > 0) {
+    for (const v of trailer.critic_verdicts) {
+      lines.push(`  - critic attempt ${v.attempt}: \`${v.status}\` (findings=${v.findings.length})`);
+    }
+  }
+
+  if (trailer.critic_unresolved_conflict) {
+    const lastVerdict = trailer.critic_verdicts[trailer.critic_verdicts.length - 1];
+    lines.push("");
+    lines.push("> [!WARNING] CRITIC_UNRESOLVED_CONFLICT");
+    lines.push(
+      "> Independent Critic verification still returned FAIL after bounded Analyst retry. Review the unresolved findings below before trusting any numbers:",
+    );
+    for (const f of lastVerdict?.findings ?? []) {
+      lines.push(
+        `> - [${f.severity.toUpperCase()}] ${f.kind}${f.evidence_query_id ? ` (${f.evidence_query_id})` : ""}: ${f.detail}`,
+      );
+    }
+  }
 
   if (trailer.unverified_by_sql && trailer.touched_region_hazards.length > 0) {
     lines.push("- touched_region_hazards:");
@@ -140,6 +184,15 @@ export class SheetLensRuntime {
 
   private readonly maxTurns: number;
   private readonly peekFoldAfterTurns: number;
+  private readonly verify: boolean;
+  private readonly maxCriticRetries: number;
+  private readonly criticModel: Model<Api>;
+  private readonly criticStreamFn: StreamFn;
+  private readonly criticMaxSteps: number;
+  private readonly criticSystemPrompt?: string;
+  private readonly getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
+  private readonly thinkingLevel: ThinkingLevel;
+  private readonly onCriticEvent?: (event: AgentEvent) => void | Promise<void>;
 
   private turnCount = 0;
   private hitTurnCap = false;
@@ -152,6 +205,16 @@ export class SheetLensRuntime {
     this.workbookPath = options.workbookPath;
     this.maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
     this.peekFoldAfterTurns = options.peekFoldAfterTurns ?? DEFAULT_PEEK_FOLD_AFTER_TURNS;
+    this.verify = options.verify ?? false;
+    this.maxCriticRetries = options.maxCriticRetries ?? DEFAULT_MAX_CRITIC_RETRIES;
+    const primaryModel = options.model ?? createPlaceholderModel();
+    this.criticModel = options.criticModel ?? primaryModel;
+    this.criticStreamFn = options.criticStreamFn ?? options.streamFn;
+    this.criticMaxSteps = options.criticMaxSteps ?? DEFAULT_CRITIC_MAX_STEPS;
+    this.criticSystemPrompt = options.criticSystemPrompt;
+    this.getApiKey = options.getApiKey;
+    this.thinkingLevel = options.thinkingLevel ?? "off";
+    this.onCriticEvent = options.onCriticEvent;
     this.clarificationHandler = options.clarificationHandler;
     this.ledger = new SessionLedger(this.sessionId);
 
@@ -174,8 +237,8 @@ export class SheetLensRuntime {
       toolExecution: "sequential",
       initialState: {
         systemPrompt: options.systemPrompt ?? DEFAULT_ANALYST_SYSTEM_PROMPT,
-        model: options.model ?? createPlaceholderModel(),
-        thinkingLevel: options.thinkingLevel ?? "off",
+        model: primaryModel,
+        thinkingLevel: this.thinkingLevel,
         tools,
       },
       beforeToolCall: async ({ assistantMessage, toolCall, args }) => {
@@ -223,7 +286,7 @@ export class SheetLensRuntime {
     await this.supervisor.close();
   }
 
-  async run(userPrompt: string): Promise<SheetLensRunResult> {
+  async run(userPrompt: string, options?: SheetLensRunOptions): Promise<SheetLensRunResult> {
     this.turnCount = 0;
     this.hitTurnCap = false;
     this.activeClarificationRunning = false;
@@ -231,11 +294,82 @@ export class SheetLensRuntime {
 
     await this.supervisor.ensureStarted();
     await this.agent.prompt(userPrompt);
-    return this.buildRunResult();
+
+    let totalTurnCount = this.turnCount;
+    let anyHitTurnCap = this.hitTurnCap;
+    const criticResults: IndependentCriticResult[] = [];
+
+    const shouldVerify = options?.verify ?? this.verify;
+    const maxRetries = Math.max(0, options?.maxCriticRetries ?? this.maxCriticRetries);
+
+    if (shouldVerify) {
+      let attempt = 1;
+      let packet = buildVerificationPacket(
+        extractTextFromAssistant(findLastAssistantMessage(this.agent.state.messages)),
+        this.ledger,
+      );
+      let criticRes = await runIndependentCritic({
+        packet,
+        attempt,
+        supervisor: this.supervisor,
+        ledger: this.ledger,
+        model: this.criticModel,
+        streamFn: this.criticStreamFn,
+        maxSteps: this.criticMaxSteps,
+        thinkingLevel: this.thinkingLevel,
+        systemPrompt: this.criticSystemPrompt,
+        getApiKey: this.getApiKey,
+        onEvent: this.onCriticEvent,
+      });
+      criticResults.push(criticRes);
+      this.ledger.recordCriticVerdict(criticRes.verdict);
+
+      let retriesUsed = 0;
+      while (criticRes.verdict.status === "FAIL" && retriesUsed < maxRetries) {
+        retriesUsed += 1;
+        this.turnCount = 0;
+        this.hitTurnCap = false;
+        this.activeClarificationRunning = false;
+        this.clarificationTurnAssistantMsg = null;
+
+        await this.agent.prompt(formatCriticRetryPrompt(criticRes.verdict));
+        totalTurnCount += this.turnCount;
+        anyHitTurnCap = anyHitTurnCap || this.hitTurnCap;
+
+        attempt += 1;
+        packet = buildVerificationPacket(
+          extractTextFromAssistant(findLastAssistantMessage(this.agent.state.messages)),
+          this.ledger,
+        );
+        criticRes = await runIndependentCritic({
+          packet,
+          attempt,
+          supervisor: this.supervisor,
+          ledger: this.ledger,
+          model: this.criticModel,
+          streamFn: this.criticStreamFn,
+          maxSteps: this.criticMaxSteps,
+          thinkingLevel: this.thinkingLevel,
+          systemPrompt: this.criticSystemPrompt,
+          getApiKey: this.getApiKey,
+          onEvent: this.onCriticEvent,
+        });
+        criticResults.push(criticRes);
+        this.ledger.recordCriticVerdict(criticRes.verdict);
+      }
+
+      if (criticRes.verdict.status === "FAIL") {
+        this.ledger.setCriticUnresolvedConflict(true);
+      } else {
+        this.ledger.setCriticUnresolvedConflict(false);
+      }
+    }
+
+    return this.buildRunResult(totalTurnCount, anyHitTurnCap, criticResults);
   }
 
   /**
-   * Sends a follow-up prompt (used e.g. by the Independent Critic retry loop in Ticket 09)
+   * Sends a follow-up prompt (used e.g. by interactive multi-turn CLI/Web)
    * while preserving the existing session, ledger, and conversation state.
    */
   async runFollowUp(prompt: string): Promise<SheetLensRunResult> {
@@ -246,14 +380,18 @@ export class SheetLensRuntime {
 
     await this.supervisor.ensureStarted();
     await this.agent.prompt(prompt);
-    return this.buildRunResult();
+    return this.buildRunResult(this.turnCount, this.hitTurnCap, []);
   }
 
   buildAuditTrailer(): MechanicalAuditTrailer {
     return this.ledger.buildMechanicalAuditTrailer();
   }
 
-  private buildRunResult(): SheetLensRunResult {
+  private buildRunResult(
+    turnCount: number,
+    hitTurnCap: boolean,
+    criticResults: IndependentCriticResult[],
+  ): SheetLensRunResult {
     const messages = this.agent.state.messages.slice();
     const lastAssistant = findLastAssistantMessage(messages);
     const finalText = extractTextFromAssistant(lastAssistant);
@@ -267,8 +405,10 @@ export class SheetLensRuntime {
       auditTrailerText,
       outputText,
       messages,
-      turnCount: this.turnCount,
-      hitTurnCap: this.hitTurnCap,
+      turnCount,
+      hitTurnCap,
+      criticVerdicts: [...this.ledger.criticVerdicts],
+      criticResults,
     };
   }
 

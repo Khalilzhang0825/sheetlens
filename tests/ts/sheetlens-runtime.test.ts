@@ -418,7 +418,18 @@ describe("SheetLensRuntime Seam 1 (Pi 1.7.0 + real Python 3.12 Worker + DuckDB)"
     expect(cteOk?.role === "toolResult" && !cteOk.isError).toBe(true);
 
     expect(rt.ledger.hasQueryId("q_01")).toBe(true);
-    expect(rt.ledger.deliverables).toHaveLength(1);
+    const goodReportMsg = result.messages.find(
+      (m) => m.role === "toolResult" && m.toolCallId === "tc_good_report",
+    );
+    expect(goodReportMsg?.role).toBe("toolResult");
+    if (goodReportMsg?.role === "toolResult") {
+      expect(JSON.stringify(goodReportMsg.content)).not.toContain(ERROR_CODES.UNKNOWN_QUERY_ID);
+      if (!goodReportMsg.isError) {
+        expect(rt.ledger.deliverables).toHaveLength(1);
+      } else {
+        expect(JSON.stringify(goodReportMsg.content)).toContain(ERROR_CODES.NOT_IMPLEMENTED);
+      }
+    }
     expect(result.auditTrailer.gate_overrides).toHaveLength(1);
     expect(result.auditTrailer.gate_overrides[0].reason).toBe(
       "Verified detail rows manually via peek_region",

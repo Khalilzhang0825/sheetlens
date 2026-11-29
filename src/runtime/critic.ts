@@ -1,0 +1,417 @@
+import {
+  Agent,
+  type AgentEvent,
+  type AgentMessage,
+  type StreamFn,
+  type ThinkingLevel,
+} from "@earendil-works/pi-agent-core";
+import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
+import {
+  ERROR_CODES,
+  type AmbiguityPointRecord,
+  type AuditTableEntry,
+  type CriticFinding,
+  type CriticVerdictRecord,
+  type GateOverrideRecord,
+  type GateTrapItem,
+  type Provenance,
+  type QueryCanonicalParams,
+  type QueryColumn,
+  type ReconciliationMismatch,
+} from "../contracts.js";
+import type { WorkerSupervisor } from "../worker/supervisor.js";
+import type { SessionLedger, TouchedRegionHazard } from "./ledger.js";
+import { extractSqlTables } from "./sql-tables.js";
+import { CRITIC_READONLY_TOOLS, createReadOnlyCriticTools } from "./tools.js";
+
+export const DEFAULT_CRITIC_MAX_STEPS = 5;
+export const DEFAULT_MAX_CRITIC_RETRIES = 1;
+
+export const CRITIC_FINDING_KINDS = [
+  "claim_sql_mismatch",
+  "unexecuted_caliber",
+  "sample_overlap",
+  "derived_or_window_bias",
+] as const;
+
+export const DEFAULT_CRITIC_SYSTEM_PROMPT = `You are the SheetLens Independent Critic.
+You have ZERO prior conversation history with the main Analyst. Your job is to independently verify and attack the Analyst's claims in the VerificationPacket directly against executed SQL results and source workbook primitives.
+
+You have strictly read-only tools: inspect_workbook, search_workbook, peek_region, and query_canonical.
+Check rigorously for:
+1. claim_sql_mismatch: numbers or assertions in the Analyst answer that contradict executed SQL results or cite non-existent query_ids.
+2. unexecuted_caliber: business definitions, filters, or metric calibers claimed in prose without matching SQL execution.
+3. sample_overlap: cross-claim overlap, double-counting, or hidden/summary rows contaminating comparisons.
+4. derived_or_window_bias: misleading ratios, small-base rates, unaddressed incomplete trailing periods, or broken YoY/MoM windows.
+
+Return ONLY a strict JSON object (no surrounding prose) matching:
+{
+  "status": "PASS" | "WARN" | "FAIL",
+  "findings": [
+    {
+      "kind": "claim_sql_mismatch" | "unexecuted_caliber" | "sample_overlap" | "derived_or_window_bias",
+      "severity": "low" | "medium" | "high",
+      "detail": "...",
+      "evidence_query_id": "q_01" | null
+    }
+  ]
+}`;
+
+export interface VerificationQueryRecord {
+  query_id: string;
+  sql: string;
+  table_ids: string[];
+  columns: QueryColumn[];
+  total_rows: number;
+  preview_rows: Record<string, unknown>[];
+  provenance: Provenance;
+  query_traps: GateTrapItem[];
+}
+
+export interface VerificationPacket {
+  session_id: string;
+  answer_text: string;
+  tables: AuditTableEntry[];
+  queries: Record<string, VerificationQueryRecord>;
+  gate_overrides: GateOverrideRecord[];
+  reconciliation_mismatches: ReconciliationMismatch[];
+  ambiguity_points: AmbiguityPointRecord[];
+  unverified_by_sql: boolean;
+  touched_region_hazards: TouchedRegionHazard[];
+}
+
+export interface IndependentCriticOptions {
+  packet: VerificationPacket;
+  attempt: number;
+  supervisor: WorkerSupervisor;
+  ledger: SessionLedger;
+  model: Model<Api>;
+  streamFn: StreamFn;
+  maxSteps?: number;
+  thinkingLevel?: ThinkingLevel;
+  systemPrompt?: string;
+  getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
+  onEvent?: (event: AgentEvent) => void | Promise<void>;
+}
+
+export interface IndependentCriticResult {
+  verdict: CriticVerdictRecord;
+  rawText: string;
+  steps: number;
+  hitStepCap: boolean;
+  parseError?: string;
+  messages: AgentMessage[];
+}
+
+export function buildVerificationPacket(answerText: string, ledger: SessionLedger): VerificationPacket {
+  const referencedIds = ledger.getReferencedTableIds();
+  const snapshot = ledger.buildAuditLedgerSnapshot(
+    referencedIds.length > 0 ? referencedIds : undefined,
+  );
+
+  const queries: Record<string, VerificationQueryRecord> = {};
+  for (const [qid, q] of ledger.executedQueries.entries()) {
+    queries[qid] = {
+      query_id: q.query_id,
+      sql: q.sql,
+      table_ids: q.table_ids,
+      columns: q.columns,
+      total_rows: q.total_rows,
+      preview_rows: q.preview_rows,
+      provenance: q.provenance,
+      query_traps: q.query_traps,
+    };
+  }
+
+  return {
+    session_id: ledger.sessionId,
+    answer_text: answerText,
+    tables: snapshot.tables,
+    queries,
+    gate_overrides: snapshot.gate_overrides,
+    reconciliation_mismatches: snapshot.reconciliation_mismatches,
+    ambiguity_points: snapshot.ambiguity_points,
+    unverified_by_sql: snapshot.unverified_by_sql,
+    touched_region_hazards: snapshot.unverified_by_sql ? [...ledger.touchedRegions] : [],
+  };
+}
+
+function extractJsonCandidate(rawText: string): string | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+
+  // 1. Direct JSON object
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    return trimmed;
+  }
+
+  // 2. Markdown code fence ```json ... ``` or ``` ... ```
+  const fenceMatch = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(trimmed);
+  if (fenceMatch && fenceMatch[1]) {
+    return fenceMatch[1].trim();
+  }
+
+  // 3. First balanced {...} object substring
+  const firstBrace = trimmed.indexOf("{");
+  if (firstBrace === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = firstBrace; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return trimmed.slice(firstBrace, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeFindingSeverity(raw: unknown): CriticFinding["severity"] {
+  if (typeof raw !== "string") return "medium";
+  const lower = raw.trim().toLowerCase();
+  if (lower === "high" || lower === "critical") return "high";
+  if (lower === "low" || lower === "info") return "low";
+  if (lower === "medium" || lower === "med") return "medium";
+  return "medium";
+}
+
+function degradedMalformedVerdict(attempt: number, reason: string): {
+  verdict: CriticVerdictRecord;
+  parseError: string;
+} {
+  return {
+    verdict: {
+      status: "WARN",
+      attempt,
+      findings: [
+        {
+          kind: "claim_sql_mismatch",
+          severity: "low",
+          detail: `Independent Critic output could not be parsed as strict verdict JSON (${reason}); degraded safely to WARN.`,
+          evidence_query_id: null,
+        },
+      ],
+    },
+    parseError: reason,
+  };
+}
+
+/**
+ * Strictly parses and validates a Critic JSON Verdict.
+ * Degrades malformed Critic output safely to `WARN` without crashing the session.
+ */
+export function parseCriticVerdict(
+  rawText: string,
+  attempt: number,
+): { verdict: CriticVerdictRecord; parseError?: string } {
+  const candidate = extractJsonCandidate(rawText);
+  if (!candidate) {
+    return degradedMalformedVerdict(attempt, "no JSON object found in Critic response");
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch (err) {
+    return degradedMalformedVerdict(
+      attempt,
+      `invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return degradedMalformedVerdict(attempt, "verdict must be a JSON object");
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const rawStatus = typeof obj.status === "string" ? obj.status.trim().toUpperCase() : "";
+  if (rawStatus !== "PASS" && rawStatus !== "WARN" && rawStatus !== "FAIL") {
+    return degradedMalformedVerdict(
+      attempt,
+      `invalid status '${String(obj.status)}' (expected PASS | WARN | FAIL)`,
+    );
+  }
+
+  const rawFindings = obj.findings;
+  if (rawFindings !== undefined && !Array.isArray(rawFindings)) {
+    return degradedMalformedVerdict(attempt, "findings must be an array");
+  }
+
+  const validKinds = new Set<string>(CRITIC_FINDING_KINDS);
+  const normalizedFindings: CriticFinding[] = [];
+  for (const item of rawFindings ?? []) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return degradedMalformedVerdict(attempt, "each finding must be an object");
+    }
+    const f = item as Record<string, unknown>;
+    if (typeof f.kind !== "string" || !validKinds.has(f.kind)) {
+      return degradedMalformedVerdict(
+        attempt,
+        `invalid finding kind '${String(f.kind)}'`,
+      );
+    }
+    if (typeof f.detail !== "string" || f.detail.trim().length === 0) {
+      return degradedMalformedVerdict(attempt, "finding detail must be a non-empty string");
+    }
+    if (
+      f.evidence_query_id !== undefined &&
+      f.evidence_query_id !== null &&
+      typeof f.evidence_query_id !== "string"
+    ) {
+      return degradedMalformedVerdict(attempt, "finding evidence_query_id must be a string or null");
+    }
+    normalizedFindings.push({
+      kind: f.kind as CriticFinding["kind"],
+      severity: normalizeFindingSeverity(f.severity),
+      detail: f.detail.trim(),
+      evidence_query_id: f.evidence_query_id ?? null,
+    });
+  }
+
+  return {
+    verdict: {
+      status: rawStatus,
+      attempt,
+      findings: normalizedFindings,
+    },
+  };
+}
+
+export function formatCriticRetryPrompt(verdict: CriticVerdictRecord): string {
+  const lines = [
+    `Independent Critic verification (attempt ${verdict.attempt}) returned FAIL with ${verdict.findings.length} finding(s):`,
+  ];
+  for (const f of verdict.findings) {
+    lines.push(
+      `- [${f.severity.toUpperCase()}] (${f.kind}${f.evidence_query_id ? `, ref=${f.evidence_query_id}` : ""}): ${f.detail}`,
+    );
+  }
+  lines.push(
+    "Please investigate and fix every finding above by re-querying canonical tables or inspecting source cells as needed, re-export any deliverable if applicable, and provide a corrected final answer with accurate [q_XX] citations.",
+  );
+  return lines.join("\n");
+}
+
+function extractLastAssistantText(messages: readonly AgentMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === "assistant") {
+      return (m as AssistantMessage).content
+        .filter((b): b is { type: "text"; text: string } => b.type === "text")
+        .map((b) => b.text)
+        .join("\n")
+        .trim();
+    }
+  }
+  return "";
+}
+
+/**
+ * Spawns a fresh, zero-prior Independent Critic Pi `Agent` granted strictly
+ * read-only primitives (`inspect_workbook`, `search_workbook`, `peek_region`,
+ * `query_canonical`) with a hard `max_steps` cap (default 5) enforced via `finishTurn`.
+ */
+export async function runIndependentCritic(
+  options: IndependentCriticOptions,
+): Promise<IndependentCriticResult> {
+  const maxSteps = options.maxSteps ?? DEFAULT_CRITIC_MAX_STEPS;
+  const readOnlyAllowSet = new Set<string>(CRITIC_READONLY_TOOLS);
+  const criticTools = createReadOnlyCriticTools({
+    supervisor: options.supervisor,
+    ledger: options.ledger,
+  });
+
+  let steps = 0;
+  let hitStepCap = false;
+
+  const criticAgent = new Agent({
+    sessionId: `${options.ledger.sessionId}-critic-${options.attempt}`,
+    streamFn: options.streamFn,
+    getApiKey: options.getApiKey,
+    toolExecution: "sequential",
+    initialState: {
+      systemPrompt: options.systemPrompt ?? DEFAULT_CRITIC_SYSTEM_PROMPT,
+      model: options.model,
+      thinkingLevel: options.thinkingLevel ?? "off",
+      tools: criticTools,
+    },
+    beforeToolCall: async ({ toolCall, args }) => {
+      if (!readOnlyAllowSet.has(toolCall.name)) {
+        return {
+          block: true,
+          reason: `${ERROR_CODES.READ_ONLY_VIOLATION}: Independent Critic may only invoke read-only tools (${CRITIC_READONLY_TOOLS.join(", ")}).`,
+        };
+      }
+      if (toolCall.name === "query_canonical") {
+        const p = args as QueryCanonicalParams;
+        const referencedTables = extractSqlTables(p.sql);
+        const missing: string[] = [];
+        const softBlocked: string[] = [];
+        for (const tableName of referencedTables) {
+          const status = options.ledger.getTableStatus(tableName);
+          if (status === "missing") missing.push(tableName);
+          else if (status === "soft_blocked") softBlocked.push(tableName);
+        }
+        if (missing.length > 0 || softBlocked.length > 0) {
+          return {
+            block: true,
+            reason: `${ERROR_CODES.TABLE_NOT_ALLOWED}: Critic query_canonical blocked (missing=[${missing.join(", ")}], soft_blocked=[${softBlocked.join(", ")}]).`,
+          };
+        }
+      }
+      return undefined;
+    },
+    finishTurn: async () => {
+      steps += 1;
+      if (steps >= maxSteps) {
+        hitStepCap = true;
+        return { action: "end" };
+      }
+      return undefined;
+    },
+  });
+
+  if (options.onEvent) {
+    criticAgent.subscribe(async (event) => {
+      await options.onEvent?.(event);
+    });
+  }
+
+  const promptText = [
+    "Verify the following Analyst answer and executed SQL evidence independently.",
+    "VerificationPacket:",
+    JSON.stringify(options.packet, null, 2),
+  ].join("\n\n");
+
+  await criticAgent.prompt(promptText);
+
+  const messages = criticAgent.state.messages.slice();
+  const rawText = extractLastAssistantText(messages);
+  const parsed = parseCriticVerdict(rawText, options.attempt);
+
+  return {
+    verdict: parsed.verdict,
+    rawText,
+    steps,
+    hitStepCap,
+    parseError: parsed.parseError,
+    messages,
+  };
+}
