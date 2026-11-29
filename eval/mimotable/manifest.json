@@ -1,0 +1,854 @@
+{
+  "schema_version": 1,
+  "provenance": {
+    "source": "jasonNLP/MiMoTable",
+    "source_url": "https://github.com/jasonNLP/MiMoTable",
+    "upstream_commit": "96ff0bc7b38f4d79e709875296ea4919940b5fe3",
+    "license": "MIT",
+    "cache_status": "requires_fetch_for_live_run",
+    "selection": {
+      "rules": "read-only (Lookup/Compare/Calculate/Reasoning only; no Edit/Visualize/output files), one .xlsx per task <= 100000 bytes, answer <= 200 chars (Reasoning <= 700), no failure-admitting reference answers, <= 2 tasks per workbook, 5 per bucket x category cell, order = sha1(task_id + 'sheetlens-v1')",
+      "category_rule": "highest-precedence meta operation: Reasoning > Calculate > Compare > Lookup",
+      "bucket_rule": "Clean = table_difficulty 'simple table'; Messy = 'medium table' | 'hard table'",
+      "task_id_rule": "mimotable-<zh|en>-<1-based line number in data/<language_dir>/problems.json>"
+    }
+  },
+  "tasks": [
+    {
+      "task_id": "mimotable-en-0012",
+      "language_dir": "english",
+      "source_line": 12,
+      "spreadsheet_list": [
+        "./spreadsheet/StoreSalesDataStatisticsAnalysisTable1.xlsx"
+      ],
+      "table_type": "single file, single sheet, complicate header",
+      "table_difficulty": "medium table",
+      "question": "Did Shop A's actual sales on April 6 exceed the sales target?",
+      "meta_operation_list": [
+        "Lookup",
+        "Compare"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "For the data in the uploaded Excel file, Shop A's actual sales on April 6 were 5035.3, while the sales target was 4000. Therefore, **Shop A's actual sales on April 6 exceeded the sales target.**",
+      "workbook_sha256": "6535a9cf2f30372660893727603f3eaf5cf32f5e6dda839228dacae5ea54fa59",
+      "workbook_size_bytes": 10091,
+      "category": "Compare",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-en-0042",
+      "language_dir": "english",
+      "source_line": 42,
+      "spreadsheet_list": [
+        "./spreadsheet/ProductionandManufacturingForm(648).xlsx"
+      ],
+      "table_type": "single file, single sheet, complicate header",
+      "table_difficulty": "medium table",
+      "question": "Which risk has a higher RPN value, the risk for serial number 1 or the risk for serial number 2? ",
+      "meta_operation_list": [
+        "Lookup",
+        "Compare"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "The RPN value for the risk of serial number 1 is 12, while the RPN value for the risk of serial number 2 is 24. Therefore, the risk for serial number 2 has a higher RPN value.",
+      "workbook_sha256": "1bd42de0514a446741c3ffeb4ba1ff9589b980fc1386fd19a90e0f763c7325ba",
+      "workbook_size_bytes": 6040,
+      "category": "Compare",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-en-0055",
+      "language_dir": "english",
+      "source_line": 55,
+      "spreadsheet_list": [
+        "./spreadsheet/MaterialProcurement(44).xlsx"
+      ],
+      "table_type": "single file, single sheet, complicate header",
+      "table_difficulty": "medium table",
+      "question": "What is the item name in the 3rd row? ",
+      "meta_operation_list": [
+        "Lookup"
+      ],
+      "question_difficulty": 1.0,
+      "answer": "The item name in the 3rd row is \"Data Cable\". ",
+      "workbook_sha256": "c45828cb93128bbecb7b4952849998bf55b39f547f9ec9c56901fe40505826d8",
+      "workbook_size_bytes": 5694,
+      "category": "Lookup",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-en-0131",
+      "language_dir": "english",
+      "source_line": 131,
+      "spreadsheet_list": [
+        "./spreadsheet/ImagetoText-20240205221356_73.xlsx"
+      ],
+      "table_type": "single file, single sheet, complicate header",
+      "table_difficulty": "medium table",
+      "question": "On which e-commerce platform were the jeans purchased in the Double Eleven purchase and return statistics table?",
+      "meta_operation_list": [
+        "Lookup"
+      ],
+      "question_difficulty": 1.0,
+      "answer": "The jeans were purchased on the Suning e-commerce platform.",
+      "workbook_sha256": "99252d122529dc27a6c6feb8fef79e65a7d39a2c3332dc166aa41c6da3193c1b",
+      "workbook_size_bytes": 6210,
+      "category": "Lookup",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-en-0162",
+      "language_dir": "english",
+      "source_line": 162,
+      "spreadsheet_list": [
+        "./spreadsheet/ComputerizedAccountingMeeting.xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "What is the subject name for the subject code 1601.0?",
+      "meta_operation_list": [
+        "Lookup"
+      ],
+      "question_difficulty": 1.0,
+      "answer": "The subject name for the subject code 1601.0 is \"Fixed Assets\".",
+      "workbook_sha256": "721b98c784c3cd8a402ef61409e22567a233136e4fe4c31e91293b638d657796",
+      "workbook_size_bytes": 8567,
+      "category": "Lookup",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-en-0168",
+      "language_dir": "english",
+      "source_line": 168,
+      "spreadsheet_list": [
+        "./spreadsheet/StockSituation4.xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "How did the account shares of Stock D change with each transaction? ",
+      "meta_operation_list": [
+        "Lookup",
+        "Reasoning"
+      ],
+      "question_difficulty": 3.12,
+      "answer": "The Excel file data has been loaded. Based on this data, here is the information on how the account shares of Stock D changed with each transaction:\n\n- After the first transaction (buy), the account shares increased to 2000 shares.\n- After the second transaction (buy), the account shares increased to 3000 shares.\n- After the third transaction (sell), the account shares decreased to 2000 shares.\n\nThe account shares for each transaction are recorded in the \"Account Shares\" column.",
+      "workbook_sha256": "4922df2dfb45c4073a3f878e6d1616497420863e710b15a05438a15ad1e17f57",
+      "workbook_size_bytes": 5538,
+      "category": "Reasoning",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-en-0215",
+      "language_dir": "english",
+      "source_line": 215,
+      "spreadsheet_list": [
+        "./spreadsheet/canuse6.xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "What is the name of the student with exam number 2017010037?",
+      "meta_operation_list": [
+        "Lookup"
+      ],
+      "question_difficulty": 1.0,
+      "answer": "The name of the student with exam number 2017010037 is Chen Zonghao.",
+      "workbook_sha256": "dc55547234054f8a9586f75c9aeb9b3d8ca98cfc34eea7ce283dd400cc98477c",
+      "workbook_size_bytes": 6588,
+      "category": "Lookup",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-en-0258",
+      "language_dir": "english",
+      "source_line": 258,
+      "spreadsheet_list": [
+        "./spreadsheet/ProductionManufacturingForm(155).xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "What is the current inventory efficiency of Product 3?",
+      "meta_operation_list": [
+        "Lookup",
+        "Calculate"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "The current inventory efficiency of Product 3 is 1603.",
+      "workbook_sha256": "4eeba6ba94b1f0e9c2d95f0d78c7a0158f12046362b2d4d7bde18e68ff928657",
+      "workbook_size_bytes": 6089,
+      "category": "Calculate",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-en-0263",
+      "language_dir": "english",
+      "source_line": 263,
+      "spreadsheet_list": [
+        "./spreadsheet/Sheet57.xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "Summarize and analyze this table",
+      "meta_operation_list": [
+        "Reasoning"
+      ],
+      "question_difficulty": 3.0,
+      "answer": "The table shows the distribution of scores for each test unit and exam. The box plot illustrates the range of scores and the average score for students in each unit and exam.",
+      "workbook_sha256": "4b019ed59c16eb622412c76e19964d83c969db6a63c2777e2583a1249104efd9",
+      "workbook_size_bytes": 6071,
+      "category": "Reasoning",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-en-0266",
+      "language_dir": "english",
+      "source_line": 266,
+      "spreadsheet_list": [
+        "./spreadsheet/WorkplaceGeneral(20).xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "Which customer unit has a negative order amount and has been paid?",
+      "meta_operation_list": [
+        "Lookup",
+        "Compare"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "The customer units with a negative order amount and have been paid are:\n- HT Unit-012\n- HT Unit-014\n- HT Unit-016\n- HT Unit-018\n- HT Unit-020\n\nThese customer units' orders meet your query criteria.",
+      "workbook_sha256": "ed78d25a38b056e59d13944f032f07752f52b9e7792cc0c69baee848afd56c6e",
+      "workbook_size_bytes": 6598,
+      "category": "Compare",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-en-0309",
+      "language_dir": "english",
+      "source_line": 309,
+      "spreadsheet_list": [
+        "./spreadsheet/2231.xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "Which students have a math grade higher than 90? ",
+      "meta_operation_list": [
+        "Lookup",
+        "Compare"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "The student with a math grade higher than 90 is \"Wang Wu\", with a math grade of 92. ",
+      "workbook_sha256": "0e10a7ee7b8aa200f69c4c9a34244ce2b0d89f32ea06a37e64a1e9ca43cf3b64",
+      "workbook_size_bytes": 5599,
+      "category": "Compare",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-en-0365",
+      "language_dir": "english",
+      "source_line": 365,
+      "spreadsheet_list": [
+        "./spreadsheet/ProductionManufacturingForm(521).xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "How many records are there with \"Supplier 2\" in the \"Supplier\" column?",
+      "meta_operation_list": [
+        "Lookup",
+        "Calculate"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "There are 3 records with \"Supplier 2\" in the \"Supplier\" column.",
+      "workbook_sha256": "e0a81ca2dbc2b861b09ced411e1ab2d3887e0bdfb66508b4bd4073f210dfe549",
+      "workbook_size_bytes": 6419,
+      "category": "Calculate",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-en-0404",
+      "language_dir": "english",
+      "source_line": 404,
+      "spreadsheet_list": [
+        "./spreadsheet/Canuse20.xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "Which student has the lowest score in Math?",
+      "meta_operation_list": [
+        "Lookup",
+        "Compare"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "The student with the lowest score in Math is Hu Yangjie, with a score of 82 points.",
+      "workbook_sha256": "b7113f80c68d9b3d9113e47cfe519c28045745402509e087fed547e9d84e3dcc",
+      "workbook_size_bytes": 6351,
+      "category": "Compare",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-en-0411",
+      "language_dir": "english",
+      "source_line": 411,
+      "spreadsheet_list": [
+        "./spreadsheet/1706798909611.xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "Please provide a comprehensive analysis of the land parcel transactions in October 2015, including the number of transactions, the average transaction price, the highest and lowest prices, and the main transferees.",
+      "meta_operation_list": [
+        "Lookup",
+        "Calculate",
+        "Reasoning"
+      ],
+      "question_difficulty": 3.38,
+      "answer": "The land parcel transactions in October 2015 are as follows:\n\n- Number of transactions: 8\n- Average transaction price: 63,809.5 ten thousand yuan\n- Highest transaction price: 231,000 ten thousand yuan\n- Lowest transaction price: 18,972 ten thousand yuan\n- Main transferee: Shanghai Zhubaobei Cheng Real Estate Co., Ltd.\n- Number of transactions by main transferee: 4\n\nThese key pieces of information summarize the land parcel transactions in October 2015.",
+      "workbook_sha256": "720ef22c15e3cb0632e6a12aacfe0846eb7761ce1e27a15731f44d94659c89c1",
+      "workbook_size_bytes": 6228,
+      "category": "Reasoning",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-en-0442",
+      "language_dir": "english",
+      "source_line": 442,
+      "spreadsheet_list": [
+        "./spreadsheet/ProductionMasterPlan.xlsx"
+      ],
+      "table_type": "single file, multiple sheets, complicate header",
+      "table_difficulty": "hard table",
+      "question": "In all worksheets, which customer's product has the highest quantity? What is this customer's product?",
+      "meta_operation_list": [
+        "Lookup",
+        "Calculate",
+        "Compare"
+      ],
+      "question_difficulty": 2.5,
+      "answer": "The customer with the highest product quantity is \"Microvast PACK\", with a total purchase of 10000 products. This customer purchased \"Pouch Cell\" products.",
+      "workbook_sha256": "f442ddb636cdc5db3bee99e141a966898af468cb7c847bc051e8883de73f12b0",
+      "workbook_size_bytes": 10309,
+      "category": "Calculate",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-en-0495",
+      "language_dir": "english",
+      "source_line": 495,
+      "spreadsheet_list": [
+        "./spreadsheet/CalculateConstructionProjectQuantities.xlsx"
+      ],
+      "table_type": "single file, multiple sheets, complicate header",
+      "table_difficulty": "hard table",
+      "question": "If we want to reduce the usage of concrete, which component in which worksheet should we prioritize reducing?",
+      "meta_operation_list": [
+        "Lookup",
+        "Reasoning"
+      ],
+      "question_difficulty": 3.12,
+      "answer": "If we want to reduce the usage of concrete, we should prioritize reducing the beam components in Table 1 and Table 3.",
+      "workbook_sha256": "0c468ec66038cde04f72c41895b5df87298cc63c5d94459ff7872901ce94ec36",
+      "workbook_size_bytes": 11275,
+      "category": "Reasoning",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-en-0499",
+      "language_dir": "english",
+      "source_line": 499,
+      "spreadsheet_list": [
+        "./spreadsheet/GoodsInventoryReport.xlsx"
+      ],
+      "table_type": "single file, multiple sheets, complicate header",
+      "table_difficulty": "hard table",
+      "question": "Which medicines have an inventory quantity of over 100?",
+      "meta_operation_list": [
+        "Lookup",
+        "Compare"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "Xiangfu, Notoginseng Powder, Luo Han Guo, Sanqi, and Chinese Yam have an inventory quantity of over 100.",
+      "workbook_sha256": "8e86ac033abff64eb840b88f52e1d406fb592cc4289597b2995f4b9c8d144d45",
+      "workbook_size_bytes": 17304,
+      "category": "Compare",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-en-0562",
+      "language_dir": "english",
+      "source_line": 562,
+      "spreadsheet_list": [
+        "./spreadsheet/TaobaoAffiliate-DataAnalysisToolTable-(1).xlsx"
+      ],
+      "table_type": "single file, multiple sheets, simple header",
+      "table_difficulty": "medium table",
+      "question": "What were the sales amount and commission amount for the Taobao affiliate with the nickname \"taobaoss137\" on March 14, 2013?",
+      "meta_operation_list": [
+        "Lookup",
+        "Calculate"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "The total sales amount for the Taobao affiliate with the nickname \"taobaoss137\" on March 14, 2013, was 9114.80 yuan, and the commission amount was 231.36 yuan.",
+      "workbook_sha256": "f8280da24381643dad3850a679157dd304f1d38ca3386c246c23a540bc4fd66b",
+      "workbook_size_bytes": 11443,
+      "category": "Calculate",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-en-0577",
+      "language_dir": "english",
+      "source_line": 577,
+      "spreadsheet_list": [
+        "./spreadsheet/EachCementPlantKeyProductionDataMonitoringandAnalysis.xlsx"
+      ],
+      "table_type": "single file, multiple sheets, simple header",
+      "table_difficulty": "medium table",
+      "question": "Based on the data from Sheet2 and Sheet4, if we consider coal prices and actual coal consumption, which plant might have lower production costs?",
+      "meta_operation_list": [
+        "Lookup",
+        "Reasoning",
+        "Compare"
+      ],
+      "question_difficulty": 3.38,
+      "answer": "Based on the available data, if the actual coal consumption is 197kg/t (i.e., 0.197 tons/t), the theoretical coal cost per ton of product for the \"Conch\" plant is 126.08 yuan, while for the \"Hongshi\" plant it is 102.44 yuan. Therefore, assuming other conditions are the same, the Hongshi plant might have lower production costs based on coal prices and actual coal consumption.",
+      "workbook_sha256": "cb3dee41fa068ffd797310d3a832152829330e0deaa0236cfcf76f73742247cb",
+      "workbook_size_bytes": 8054,
+      "category": "Reasoning",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-en-0586",
+      "language_dir": "english",
+      "source_line": 586,
+      "spreadsheet_list": [
+        "./spreadsheet/Table6-5LaborForcePlanTable1.xlsx"
+      ],
+      "table_type": "multiple files, complicate header",
+      "table_difficulty": "hard table",
+      "question": "What changes occurred in the labor force plan for Surveyors in 2008 and 2009?",
+      "meta_operation_list": [
+        "Lookup",
+        "Compare",
+        "Reasoning"
+      ],
+      "question_difficulty": 3.38,
+      "answer": "Found the labor force plan data for \"Surveyors.\" The data for 2008 and 2009 are as follows:\n\n- 2008 Q2: 16 people\n- 2008 Q3: 24 people\n- 2008 Q4: 24 people\n- 2009 Q1: 24 people\n- 2009 Q2: 24 people\n- 2009 Q3: 24 people\n- 2009 Q4: 22 people\n\nFrom these data, it can be seen that the plan for Surveyors in 2008 Q2 was 16 people, increased to 24 from Q3, and maintained this level for the first three quarters of 2009, then decreased to 22 in Q4 2009.",
+      "workbook_sha256": "6122230645af7d04b9f68b85624479f5f03dad19d684967c4e8b2c31d1cab9e2",
+      "workbook_size_bytes": 7972,
+      "category": "Reasoning",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-zh-0044",
+      "language_dir": "chinese",
+      "source_line": 44,
+      "spreadsheet_list": [
+        "./spreadsheet/员工加班费用统计表1.xlsx"
+      ],
+      "table_type": "single file, single sheet, complicate header",
+      "table_difficulty": "medium table",
+      "question": "根据表格，加班费用的计算方式是什么？",
+      "meta_operation_list": [
+        "Lookup",
+        "Reasoning"
+      ],
+      "question_difficulty": 3.12,
+      "answer": "通过查看整理后的数据表格，我们可以发现加班费用的计算方式如下：\n\n- 表格主要涉及的列有\"加班时长\"、\"类别\"、\"单价/元\"和\"合计加班工资/元\"。\n- 加班时长以小时为单位，加班类别分为\"工作日\"、\"节假日\"等。\n- 加班单价依据加班类别不同而有所变化，例如：\"工作日\"的单价为22.5元/小时，\"节假日\"的单价为30元/小时。\n- 通过加班时长乘以单价计算得出合计加班工资。\n- 另外，在说明列中有提到\"工作日加班为1.5倍工资\"、\"节假日加班为2倍工资\"、\"法定日加班为3倍工资\"。\n- 最基本的时长单价为15元，从说明中可以推测如何通过加班类型调整单价计算。\n\n总的来说，加班费用的计算方式是基于加班时长、加班类别（工作日、节假日等）和相应类别的单价，综合这些因素计算合计加班工资。如有特别说明，则基本时长单价为15元，并根据加班类型调整单价。",
+      "workbook_sha256": "ec2fe1a61e3d36029383f99908669807139b2b5c998e3232fe24fa918b894c9d",
+      "workbook_size_bytes": 15272,
+      "category": "Reasoning",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-zh-0084",
+      "language_dir": "chinese",
+      "source_line": 84,
+      "spreadsheet_list": [
+        "./spreadsheet/攀枝花养护工区.xlsx"
+      ],
+      "table_type": "single file, single sheet, complicate header",
+      "table_difficulty": "medium table",
+      "question": "建筑装饰装修中，抹灰和门窗哪个分项工程的检验批数量更多？",
+      "meta_operation_list": [
+        "Lookup",
+        "Compare"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "在建筑装饰装修中，“抹灰”分项工程的检验批数量为1，而“门窗”分项工程的检验批数量为4。因此，“门窗”分项工程的检验批数量更多。",
+      "workbook_sha256": "80229a2dadb09ddcdba868377a2aa1bb6d06f6feb21da703de439ec548dd528a",
+      "workbook_size_bytes": 13520,
+      "category": "Compare",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-zh-0089",
+      "language_dir": "chinese",
+      "source_line": 89,
+      "spreadsheet_list": [
+        "./spreadsheet/1241 (3).xlsx"
+      ],
+      "table_type": "single file, single sheet, complicate header",
+      "table_difficulty": "medium table",
+      "question": "2019年11月1日的营业收入是多少？",
+      "meta_operation_list": [
+        "Lookup"
+      ],
+      "question_difficulty": 1.0,
+      "answer": "根据Excel文件中的财务报表-收支记账表，2019年11月1日的营业收入如下：\n- 现金收入：300\n- 微信收入：5000\n\n总计，2019年11月1日的营业收入为5300。",
+      "workbook_sha256": "abb0a141047f2cd85808cff9e0ddede10f9f7cb555b2769ba8b7e127e06aa13d",
+      "workbook_size_bytes": 11499,
+      "category": "Lookup",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-zh-0164",
+      "language_dir": "chinese",
+      "source_line": 164,
+      "spreadsheet_list": [
+        "./spreadsheet/业务员月度销售收入汇总分析表1.xlsx"
+      ],
+      "table_type": "single file, single sheet, complicate header",
+      "table_difficulty": "medium table",
+      "question": "张小小18的月收入是多少？",
+      "meta_operation_list": [
+        "Lookup"
+      ],
+      "question_difficulty": 1.0,
+      "answer": "张小小18的月收入是4156.55元。",
+      "workbook_sha256": "68d63a01ebec518236eecb20611857a81ca3d8841448c932b7d0f596fd76055f",
+      "workbook_size_bytes": 11831,
+      "category": "Lookup",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-zh-0217",
+      "language_dir": "chinese",
+      "source_line": 217,
+      "spreadsheet_list": [
+        "./spreadsheet/生产制造 表格 (97).xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "这个表包含哪些内容",
+      "meta_operation_list": [
+        "Lookup",
+        "Reasoning"
+      ],
+      "question_difficulty": 3.12,
+      "answer": "通过对上传的Excel表格进行分析，我们得到以下信息：\n\n1. 支付方式分布：\n   - 网络：1\n   - 现金：1\n   - 信用卡：1\n   - 储蓄卡：1\n   - 手机微信：1\n\n2. 订单状态分布：\n   - 已支付：1\n   - 待支付：1\n   - 订单取消：1\n   - NaN(未指明)：2\n\n3. 发货状态分布：\n   - 已签收：1\n   - 发货途中：1\n   - 待发货：1\n   - 拒签：1\n   - 退换货处理：1\n\n4. 销售人员处理的订单数量：\n   - 销售人员1：1\n   - 销售人员2：1\n   - 销售人员3：1\n   - 销售人员4：1\n   - 销售人员5：1\n\n这些分析结果提供了关于支付方式、订单状态、发货状态和销售人员处理订单数量的一般概览。有两个订单的状态未指明（NaN），其它每个类别都只有1个数据，这表明提供的数据是一个简单的示例数据集，每个类别的数值分布非常均衡。对于实际的数据，我们会预期看到更多样化且不均匀的数据分布。如果您有进一步的需求或者希望使用其他分析方法，请让我知道。",
+      "workbook_sha256": "95efb953c68835b1ec47993251a3516bd9c1f00c06db114bb22d5e3daaa8af5e",
+      "workbook_size_bytes": 10365,
+      "category": "Reasoning",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-zh-0322",
+      "language_dir": "chinese",
+      "source_line": 322,
+      "spreadsheet_list": [
+        "./spreadsheet/职场通用 (33).xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "订单编码D10110的商品名称是什么？",
+      "meta_operation_list": [
+        "Lookup"
+      ],
+      "question_difficulty": 1.0,
+      "answer": "订单编码 D10110 的商品名称是“商品10”。",
+      "workbook_sha256": "dc6e84812d3c3bc951a2f554cab54f9f5a4e8987f2895386a3f35e0d5887e2f7",
+      "workbook_size_bytes": 11885,
+      "category": "Lookup",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-zh-0342",
+      "language_dir": "chinese",
+      "source_line": 342,
+      "spreadsheet_list": [
+        "./spreadsheet/图片转文字-20240205221356_28.xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "哪个产品的规格型号大于L？",
+      "meta_operation_list": [
+        "Lookup",
+        "Compare"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "经过修正处理后，我们找到了规格型号大于\"L\"的产品如下：\n\n- 产品编号为201603004的产品名称4，规格型号为\"LL\"\n- 产品编号为201603005的产品名称5，规格型号为\"LLL\"\n\n这些产品的规格型号大于\"L\"。",
+      "workbook_sha256": "963e7419ea1b2eb01fd1c9319503ce2c0d85920d4cf173dbebec943f42a068fa",
+      "workbook_size_bytes": 10384,
+      "category": "Compare",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-zh-0363",
+      "language_dir": "chinese",
+      "source_line": 363,
+      "spreadsheet_list": [
+        "./spreadsheet/Sheet12(1).xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "哪个部门的平均税前工资最高？",
+      "meta_operation_list": [
+        "Lookup",
+        "Calculate",
+        "Compare"
+      ],
+      "question_difficulty": 2.5,
+      "answer": "平均税前工资最高的部门是**信息部**，其平均税前工资为**8649.33**元。",
+      "workbook_sha256": "e1276f0e82c90ac73de6969e7be1a6e4b7976406ee545a907823c29e977b8626",
+      "workbook_size_bytes": 11735,
+      "category": "Calculate",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-zh-0369",
+      "language_dir": "chinese",
+      "source_line": 369,
+      "spreadsheet_list": [
+        "./spreadsheet/工作簿1(4).xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "在这个表格中，学籍号为KJ25XXX3的学生是谁？",
+      "meta_operation_list": [
+        "Lookup"
+      ],
+      "question_difficulty": 1.0,
+      "answer": "根据上传的Excel文件，学籍号为KJ25XXX3的学生是\"白杨\"。",
+      "workbook_sha256": "15e30ec66d4af465f0397994f43883f8b30c5d613b29a086bf8f54656fde8341",
+      "workbook_size_bytes": 10944,
+      "category": "Lookup",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-zh-0373",
+      "language_dir": "chinese",
+      "source_line": 373,
+      "spreadsheet_list": [
+        "./spreadsheet/职场通用 (22).xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "使用微信作为收入方式的记录有多少条？",
+      "meta_operation_list": [
+        "Lookup",
+        "Calculate"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "使用微信作为收入方式的记录有6条。",
+      "workbook_sha256": "bcc48c213fd4e25889466d0316c8f60f9c4d3fd482b65a9ea13b915c5fff165f",
+      "workbook_size_bytes": 11567,
+      "category": "Calculate",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-zh-0421",
+      "language_dir": "chinese",
+      "source_line": 421,
+      "spreadsheet_list": [
+        "./spreadsheet/工作簿50.xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "哪个专业的报录比最高，并且报名人数超过50人？",
+      "meta_operation_list": [
+        "Lookup",
+        "Calculate",
+        "Compare"
+      ],
+      "question_difficulty": 2.5,
+      "answer": "报录比最高且报名人数超过50人的专业是位于新疆农业大学园艺学院的果树学，其报名人数为55人，录取人数为24人，报录比为0.436364。",
+      "workbook_sha256": "99547fa20252a927b4dc7bdcb06e36038724d4b9aa5fbbb8ea47e06613cd3c4f",
+      "workbook_size_bytes": 15410,
+      "category": "Calculate",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-zh-0424",
+      "language_dir": "chinese",
+      "source_line": 424,
+      "spreadsheet_list": [
+        "./spreadsheet/分部分项 清单.xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "序号为20的项目名称是什么？",
+      "meta_operation_list": [
+        "Lookup"
+      ],
+      "question_difficulty": 1.0,
+      "answer": "上传的Excel文件中，序号为20的项目名称是“压顶”。",
+      "workbook_sha256": "7dd90d98376b548b87ac4ed774e752d0dd49e4473d817e82b257bc843ac9a01d",
+      "workbook_size_bytes": 8853,
+      "category": "Lookup",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-zh-0459",
+      "language_dir": "chinese",
+      "source_line": 459,
+      "spreadsheet_list": [
+        "./spreadsheet/章.xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "你能解释一下这个表格的主要内容吗？",
+      "meta_operation_list": [
+        "Reasoning"
+      ],
+      "question_difficulty": 3.0,
+      "answer": "在44条记录中，各个字段的非空记录数、独特值的数量以及「类别」字段的频次分布如下：\n\n- **非空记录数**：\n  - 序号：44\n  - 单位：44\n  - 业务范围：44\n  - 证书编号：44\n  - 类别：44\n\n- **独特值的数量**：\n  - 序号：44\n  - 单位：40（意味着有重复单位名称）\n  - 业务范围：15\n  - 证书编号：44\n  - 类别：2\n\n- **类别字段的频次**：\n  - 二类：27条记录\n  - 一类：17条记录\n\n数据显示，「单位」字段中有些单位可能被重复计算。此外，「业务范围」有15种不同表述，这可能说明单位的业务多样性。序号、证书编号和类别的记录数对不上，表明可能有几条记录未包含这些信息。\n\n后续分析之前，我们会需要清洁数据，确保每个字段都有完整的信息。然后，我们可以进一步分析这些单位的业务范围分布和分类，以及探索是否存在特定类别与业务范围的关联。此外，我也可以预测一些模式，例如给定业务范围的单位可能属于哪个类别。\n\n接下来，我将清洁数据，移除空白记录，并对「业务范围」和「类别」字段进行更深入的分析。您希望我继续吗？",
+      "workbook_sha256": "d65287ab6bafb83888aca2ede0486ab8a100c54caf6bdf19a8b862a0636e3283",
+      "workbook_size_bytes": 13048,
+      "category": "Reasoning",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-zh-0468",
+      "language_dir": "chinese",
+      "source_line": 468,
+      "spreadsheet_list": [
+        "./spreadsheet/1706959094525.xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "上海国际航运大厦和上海中银大厦哪个建筑物的楼层数更多？",
+      "meta_operation_list": [
+        "Lookup",
+        "Compare"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "根据提供的Excel文件信息，上海国际航运大厦的楼层数为50层，而上海中银大厦的楼层数为53层。因此，上海中银大厦的楼层数更多。",
+      "workbook_sha256": "a37f65bf8c76a4338281275e9352e8bb807b100e50bdf12e2fbac69016fb3502",
+      "workbook_size_bytes": 12936,
+      "category": "Compare",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-zh-0669",
+      "language_dir": "chinese",
+      "source_line": 669,
+      "spreadsheet_list": [
+        "./spreadsheet/电商订单分析.xlsx"
+      ],
+      "table_type": "single file, multiple sheets, complicate header",
+      "table_difficulty": "hard table",
+      "question": "请找出所有\"产品总数\"超过1000的日期。",
+      "meta_operation_list": [
+        "Lookup"
+      ],
+      "question_difficulty": 1.0,
+      "answer": "根据提供的文件内容，以下是“产品总数”超过1000的日期：\n\n1. 2016/6/1：产品总数为1343\n2. 2016/6/20：产品总数为1653\n3. 2016/6/21：产品总数为1818\n这些日期的“产品总数”均超过了1000。",
+      "workbook_sha256": "e8a793878c8a3e5b6f8a480c7c37d4affa65112f036b75b20412766655b4b157",
+      "workbook_size_bytes": 30299,
+      "category": "Lookup",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-zh-0780",
+      "language_dir": "chinese",
+      "source_line": 780,
+      "spreadsheet_list": [
+        "./spreadsheet/出入库 (4).xlsx"
+      ],
+      "table_type": "multiple tables",
+      "table_difficulty": "hard table",
+      "question": "2022年全年的总入库金额是多少？",
+      "meta_operation_list": [
+        "Lookup",
+        "Calculate"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "根据对上传的Excel文件进行分析和计算，得到的所有记录的\"入库金额\"列的总和为6294。",
+      "workbook_sha256": "3395468970fb670ba17511820f0f1b796e87fd6dca169e8754d30c146160b44b",
+      "workbook_size_bytes": 79012,
+      "category": "Calculate",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-zh-0804",
+      "language_dir": "chinese",
+      "source_line": 804,
+      "spreadsheet_list": [
+        "./spreadsheet/进度表1.xlsx"
+      ],
+      "table_type": "multiple tables",
+      "table_difficulty": "hard table",
+      "question": "哪个项目的全部工期最短？",
+      "meta_operation_list": [
+        "Lookup",
+        "Calculate",
+        "Compare"
+      ],
+      "question_difficulty": 2.5,
+      "answer": "全部工期最短的项目是项目5和项目8，其全部工期为5天。如果您有更多关于这个Excel表格的问题或者需要进一步的分析，请告诉我。",
+      "workbook_sha256": "fe7cc3ae1e0b5ebaf7f27a80dda2be07acd05a69f7a8d017167863f8601da52e",
+      "workbook_size_bytes": 19658,
+      "category": "Calculate",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-zh-0872",
+      "language_dir": "chinese",
+      "source_line": 872,
+      "spreadsheet_list": [
+        "./spreadsheet/格力财务报表数据.xlsx"
+      ],
+      "table_type": "single file, multiple sheets, simple header",
+      "table_difficulty": "medium table",
+      "question": "2014年的货币资金（万元）与同年的流动资产合计（万元）之间有什么关系？",
+      "meta_operation_list": [
+        "Lookup",
+        "Compare",
+        "Reasoning"
+      ],
+      "question_difficulty": 3.38,
+      "answer": "2014年，货币资金（万元）是5,454,567万元，流动资产合计（万元）是12,014,348万元。货币资金是流动资产的一个组成部分，从数字上看，货币资金占了流动资产合计的大约45.4%。",
+      "workbook_sha256": "619e36045a4f7a9e82792b36171adaf2c9841359052760aa205e1201cef008d4",
+      "workbook_size_bytes": 21850,
+      "category": "Reasoning",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-zh-0883",
+      "language_dir": "chinese",
+      "source_line": 883,
+      "spreadsheet_list": [
+        "./spreadsheet/各水泥厂重点生产数据监测分析.xlsx"
+      ],
+      "table_type": "single file, multiple sheets, simple header",
+      "table_difficulty": "medium table",
+      "question": "请比较Sheet1中的\"本厂数据\"和Sheet4中的\"红狮水泥\"和\"海螺水泥\"的数据，哪个工厂的实物煤耗更低？",
+      "meta_operation_list": [
+        "Lookup",
+        "Compare"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "我们找到了数据：\n\n- 本厂数据的实物煤耗为197kg/t。\n- 红狮水泥的实物煤耗为150kg/t。\n- 海螺水泥的实物煤耗为150kg/t。\n\n从这些数据中可以看出，红狮水泥和海螺水泥的实物煤耗较低，均为150kg/t，而本厂数据的实物煤耗较高，为197kg/t。因此，红狮水泥和海螺水泥的工厂的实物煤耗更低。",
+      "workbook_sha256": "1cf46dcb23be84821e0aaa857738a5b3e7d2dc077af1c47a29bbb6ed95433a55",
+      "workbook_size_bytes": 16855,
+      "category": "Compare",
+      "bucket": "Messy"
+    },
+    {
+      "task_id": "mimotable-zh-0900",
+      "language_dir": "chinese",
+      "source_line": 900,
+      "spreadsheet_list": [
+        "./spreadsheet/电商分析 (15).xlsx"
+      ],
+      "table_type": "single file, multiple sheets, simple header",
+      "table_difficulty": "medium table",
+      "question": "请计算2017年4月1日至4月7日，商品3的总下单量是多少？",
+      "meta_operation_list": [
+        "Lookup",
+        "Calculate"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "2017年4月1日至4月7日期间，商品3的总下单量是497。",
+      "workbook_sha256": "058604eec5851a5fdb4d0e39845b7883c154219696acee0a72543acddd38485b",
+      "workbook_size_bytes": 41881,
+      "category": "Calculate",
+      "bucket": "Messy"
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "provenance": {
+    "source": "jasonNLP/MiMoTable",
+    "source_url": "https://github.com/jasonNLP/MiMoTable",
+    "upstream_commit": "96ff0bc7b38f4d79e709875296ea4919940b5fe3",
+    "license": "MIT",
+    "cache_status": "bundled_offline_smoke_fixture",
+    "note": "3 real MiMoTable rows + workbooks (MIT)"
+  },
+  "tasks": [
+    {
+      "task_id": "mimotable-en-0425",
+      "language_dir": "english",
+      "source_line": 425,
+      "spreadsheet_list": [
+        "./spreadsheet/WorkplaceGeneral(30).xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "What is the value of Rice Husk 1 in January?",
+      "meta_operation_list": [
+        "Lookup"
+      ],
+      "question_difficulty": 1.0,
+      "answer": "The value of Rice Husk 1 in January is 500.",
+      "workbook_sha256": "6aa08c9d67f33a2614ff117344de829f9ffe1342bb0b77475a808c91d823bb24",
+      "workbook_size_bytes": 6510,
+      "category": "Lookup",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-zh-0246",
+      "language_dir": "chinese",
+      "source_line": 246,
+      "spreadsheet_list": [
+        "./spreadsheet/职场通用 (20).xlsx"
+      ],
+      "table_type": "single file, single sheet, simple header",
+      "table_difficulty": "simple table",
+      "question": "所有已付款订单的订单金额总和是多少？",
+      "meta_operation_list": [
+        "Lookup",
+        "Calculate"
+      ],
+      "question_difficulty": 2.17,
+      "answer": "所有已付款订单的订单金额总和是49771.6元。",
+      "workbook_sha256": "72886920f43941c23f5855ee338645330c1d08ceab8cc14269ab5eec4636fb73",
+      "workbook_size_bytes": 11881,
+      "category": "Calculate",
+      "bucket": "Clean"
+    },
+    {
+      "task_id": "mimotable-zh-0019",
+      "language_dir": "chinese",
+      "source_line": 19,
+      "spreadsheet_list": [
+        "./spreadsheet/1216 (2).xlsx"
+      ],
+      "table_type": "single file, single sheet, complicate header",
+      "table_difficulty": "medium table",
+      "question": "如果在二楼的装修中，所有项目的人工费用增加10%，那么二楼的总装修费用将会增加多少？",
+      "meta_operation_list": [
+        "Lookup",
+        "Calculate",
+        "Reasoning"
+      ],
+      "question_difficulty": 3.38,
+      "answer": "二楼的总装修费用，由于人工费用增加了10%，将会增加42.3元。",
+      "workbook_sha256": "b1dc8e7775098b121aca983547c2f6b384408c99c84089d38c803c4dab2d5cc4",
+      "workbook_size_bytes": 16510,
+      "category": "Reasoning",
+      "bucket": "Messy"
+    }
+  ]
+}
