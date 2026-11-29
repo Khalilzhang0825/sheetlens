@@ -6,3 +6,7 @@ export * from "./runtime/sql-tables.js";
 export * from "./runtime/tools.js";
 export * from "./runtime/critic.js";
 export * from "./runtime/sheetlens-runtime.js";
+export * from "./cli/args.js";
+export * from "./cli/readline-clarifier.js";
+export * from "./cli/model-resolver.js";
+export * from "./cli/runner.js";
