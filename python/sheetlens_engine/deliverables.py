@@ -991,6 +991,7 @@ def _write_fallback_audit_workbook(
 register_deliverable_exporter("clean_csv", export_clean_csv)
 register_deliverable_exporter("clean_xlsx", export_clean_xlsx)
 register_deliverable_exporter("annotated_copy", export_annotated_copy)
+get_deliverable_exporter("html_report")
 
 
 def export_deliverable_impl(
