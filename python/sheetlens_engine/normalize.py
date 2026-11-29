@@ -1,0 +1,776 @@
+"""Core ``normalize_region`` extraction, flattening, hierarchy, transpose, unpivot & DuckDB writer."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Any
+
+from .contracts import (
+    GATE_STRUCTURE,
+    ColumnProfile,
+    ErrorCode,
+    GateOverrideRecord,
+    GateTrapItem,
+    GateVerdict,
+    LedgerRef,
+    NextAction,
+    NormalizeRegionData,
+    NormalizeRegionParams,
+    SummaryRowRef,
+    ToolEnvelope,
+    VerificationBasis,
+)
+from .coords import col_letter, coord, parse_range, range_ref
+from .discovery import _GridIndex, detect_header_rows, detect_summary_rows, discover_sheet
+from .envelope import envelope
+from .errors import EngineError
+from .gates import (
+    apply_gate_overrides,
+    evaluate_gate_1,
+    evaluate_gate_3,
+    evaluate_gate_4_block,
+    infer_and_coerce_column,
+    scan_formula_fidelity,
+)
+from .reader import SheetData, WorkbookData
+from .session import SessionContext
+from .session_db import CanonicalTableRecord
+
+_HEADER_SEP_RE = re.compile(r"[\s\(\)（）\[\]【】/\\,:;：；]+")
+_UNIT_PAREN_RE = re.compile(r"[（(]([^()（）]{1,12})[)）]\s*$")
+_PREFIX_INDENT_RE = re.compile(r"^((?:\t|　| {2}|-\s+|•\s*)+)(.*)$")
+_ROW_PREFIX_STEPS_RE = re.compile(r"(?:\t|　| {2}|-\s+|•\s*)")
+
+
+def _clean_header_token(value: object) -> str:
+    if value is None:
+        return ""
+    s = unicodedata.normalize("NFKC", str(value)).strip()
+    return s
+
+
+def _extract_declared_unit(raw_header: str) -> str | None:
+    m = _UNIT_PAREN_RE.search(raw_header)
+    if not m:
+        return None
+    candidate = m.group(1).strip()
+    # Ignore date-cutoffs like "截至6/15" or pure numbers unless unit-like.
+    if not candidate or candidate.startswith("截至"):
+        return None
+    return candidate
+
+
+def _normalize_col_name(raw_parts: list[str]) -> str:
+    joined = "_".join(p for p in raw_parts if p)
+    if not joined:
+        return ""
+    s = unicodedata.normalize("NFKC", joined).strip()
+    if s == "%":
+        return "pct"
+    s = s.replace("%", "pct")
+    s = _HEADER_SEP_RE.sub("_", s).strip("_")
+    s = re.sub(r"_+", "_", s)
+    if s.startswith("__src_"):
+        s = "col" + s
+    return s
+
+
+def _cell_display_with_merge(sheet: SheetData, r: int, c: int) -> Any:
+    rec = sheet.cell(r, c)
+    if rec is not None and rec.value not in (None, ""):
+        return rec.value
+    m = sheet.merge_at(r, c)
+    if m is not None:
+        return sheet.value(m.min_row, m.min_col)
+    return None
+
+
+def _resolve_target_region(
+    wb: WorkbookData, params: NormalizeRegionParams
+) -> tuple[SheetData, int, int, int, int, list[int], list[SummaryRowRef]]:
+    sheet = wb.sheet(params.sheet)
+    reg = None
+    if params.region_id:
+        smap = discover_sheet(sheet)
+        for cand in smap.regions:
+            if cand.region_id == params.region_id or cand.region_id == f"{sheet.name}!{params.region_id}":
+                reg = cand
+                break
+        if reg is None:
+            raise EngineError(
+                ErrorCode.REGION_NOT_FOUND,
+                f"region_id {params.region_id!r} not found on sheet {sheet.name!r}",
+            )
+
+    if params.data_range:
+        r1, c1, r2, c2 = parse_range(params.data_range)
+    elif reg is not None:
+        r1, c1, r2, c2 = parse_range(reg.range)
+    else:  # pragma: no cover - prevented by validator
+        raise EngineError(ErrorCode.INVALID_PARAMS, "either region_id or data_range is required")
+
+    if r2 > sheet.max_row or c2 > sheet.max_col:
+        # Clamp only if sheet has content; if completely beyond bounds fail clearly.
+        if sheet.max_row == 0 or r1 > sheet.max_row or c1 > sheet.max_col:
+            raise EngineError(
+                ErrorCode.INVALID_RANGE,
+                f"range {range_ref(r1, c1, r2, c2)} falls outside populated sheet bounds ({sheet.dimensions or 'empty'})",
+            )
+        r2 = min(r2, sheet.max_row)
+        c2 = min(c2, sheet.max_col)
+
+    if params.header_rows is not None:
+        for hr in params.header_rows:
+            if hr < 1 or hr > sheet.max_row:
+                raise EngineError(ErrorCode.INVALID_RANGE, f"header_row {hr} is outside sheet bounds 1..{sheet.max_row}")
+        header_rows = sorted(set(params.header_rows))
+    elif reg is not None and not params.data_range:
+        header_rows = list(reg.header_rows)
+    else:
+        grid = _GridIndex.build(sheet)
+        header_rows = detect_header_rows(grid, r1, c1, r2, c2)
+
+    if params.summary_row_strategy == "auto":
+        if reg is not None and not params.data_range and params.header_rows is None:
+            auto_summaries = list(reg.summary_rows)
+        else:
+            auto_summaries = detect_summary_rows(sheet, r1, c1, r2, c2, header_rows)
+    else:
+        auto_summaries = []
+
+    return sheet, r1, c1, r2, c2, header_rows, auto_summaries
+
+
+@dataclass(slots=True)
+class _RawColumn:
+    name: str
+    raw_name: str
+    source_col: int | None
+    header_cells: list[str]
+    declared_unit: str | None
+    values: list[Any] = field(default_factory=list)
+
+
+def _deduplicate_column_names(raw_names: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """Return ``(final_names, unnamed_cols, duplicate_cols)``."""
+    seen: dict[str, int] = {}
+    final: list[str] = []
+    unnamed: list[str] = []
+    duplicates: list[str] = []
+    for idx, name in enumerate(raw_names, start=1):
+        if not name:
+            u = f"Unnamed_{idx}"
+            unnamed.append(u)
+            base = u
+        else:
+            base = name
+        count = seen.get(base, 0) + 1
+        seen[base] = count
+        if count == 1:
+            final.append(base)
+        else:
+            if name:
+                duplicates.append(base)
+            final.append(f"{base}_{count}")
+    return final, unnamed, sorted(set(duplicates))
+
+
+def _indent_level_and_text(sheet: SheetData, r: int, c: int) -> tuple[int, Any]:
+    rec = sheet.cell(r, c)
+    if rec is None or rec.value in (None, ""):
+        v = _cell_display_with_merge(sheet, r, c)
+        return 0, v
+    if rec.indent > 0:
+        text = rec.value.strip() if isinstance(rec.value, str) else rec.value
+        return rec.indent, text
+    if isinstance(rec.value, str):
+        m = _PREFIX_INDENT_RE.match(rec.value)
+        if m and m.group(1):
+            depth = len(_ROW_PREFIX_STEPS_RE.findall(m.group(1)))
+            return depth, m.group(2).strip()
+        return 0, rec.value.strip()
+    return 0, rec.value
+
+
+def _extract_standard_table(
+    sheet: SheetData,
+    r1: int,
+    c1: int,
+    r2: int,
+    c2: int,
+    header_rows: list[int],
+    auto_summaries: list[SummaryRowRef],
+    params: NormalizeRegionParams,
+) -> tuple[
+    list[_RawColumn],
+    list[int],
+    list[SummaryRowRef],
+    list[int],
+    list[int],
+    list[str],
+    list[str],
+    list[str],
+]:
+    """Extract standard row-oriented table (multi-level headers, merges, hierarchy)."""
+    explicit_exclude = set(params.exclude_rows or [])
+    header_set = set(header_rows)
+    data_start = max(max(header_rows) + 1, r1) if header_rows else r1
+
+    # 1. Build flattened column headers.
+    raw_names: list[str] = []
+    raw_header_texts: list[str] = []
+    col_header_cells: list[list[str]] = []
+    all_header_cells: list[str] = []
+
+    for c in range(c1, c2 + 1):
+        parts: list[str] = []
+        cells_for_col: list[str] = []
+        for hr in header_rows:
+            m = sheet.merge_at(hr, c)
+            ar, ac = (m.min_row, m.min_col) if m is not None else (hr, c)
+            val = sheet.value(ar, ac)
+            tok = _clean_header_token(val)
+            if tok:
+                if not parts or parts[-1] != tok:
+                    parts.append(tok)
+                ac_ref = coord(ar, ac)
+                if ac_ref not in cells_for_col:
+                    cells_for_col.append(ac_ref)
+                if ac_ref not in all_header_cells:
+                    all_header_cells.append(ac_ref)
+        raw_text = " / ".join(parts)
+        raw_header_texts.append(raw_text)
+        raw_names.append(_normalize_col_name(parts))
+        col_header_cells.append(cells_for_col)
+
+    final_names, unnamed_cols, duplicate_cols = _deduplicate_column_names(raw_names)
+
+    # 2. Identify excluded rows (explicit, hidden, summary).
+    summary_by_row: dict[int, SummaryRowRef] = {s.row: s for s in auto_summaries}
+    hidden_in_region = [r for r in range(data_start, r2 + 1) if r not in header_set and sheet.is_row_hidden(r)]
+    excluded_hidden_rows = [] if params.include_hidden_rows else list(hidden_in_region)
+    excluded_hidden_set = set(excluded_hidden_rows)
+
+    row_header_set = set(params.row_header_cols or [])
+    if params.hierarchy_col is not None and not (c1 <= params.hierarchy_col <= c2):
+        raise EngineError(
+            ErrorCode.INVALID_RANGE,
+            f"hierarchy_col={params.hierarchy_col} is outside table columns {c1}..{c2}",
+        )
+
+    # Scan candidate data rows first (excluding explicit_exclude, hidden, summary).
+    candidate_rows: list[int] = []
+    excluded_summary_rows: list[SummaryRowRef] = []
+    excluded_rows_used: list[int] = []
+
+    for r in range(data_start, r2 + 1):
+        if r in header_set:
+            continue
+        if r in explicit_exclude:
+            excluded_rows_used.append(r)
+            continue
+        if r in excluded_hidden_set:
+            continue
+        if r in summary_by_row:
+            excluded_summary_rows.append(summary_by_row[r])
+            continue
+        # Skip completely empty rows inside the data range.
+        if all(_cell_display_with_merge(sheet, r, c) in (None, "") for c in range(c1, c2 + 1)):
+            continue
+        candidate_rows.append(r)
+
+    # 3. Hierarchy handling (`hierarchy_col`) — detect parent rollup rows & ancestor paths.
+    hierarchy_levels: dict[int, tuple[int, Any]] = {}
+    max_h_level = 0
+    parent_ancestors: dict[int, list[Any]] = {}
+    if params.hierarchy_col is not None and candidate_rows:
+        hc = params.hierarchy_col
+        for r in candidate_rows:
+            lvl, txt = _indent_level_and_text(sheet, r, hc)
+            hierarchy_levels[r] = (lvl, txt)
+            if lvl > max_h_level:
+                max_h_level = lvl
+
+        if max_h_level > 0:
+            stack: dict[int, Any] = {}
+            kept_after_hierarchy: list[int] = []
+            for idx, r in enumerate(candidate_rows):
+                lvl, txt = hierarchy_levels[r]
+                stack[lvl] = txt
+                for deeper in list(stack):
+                    if deeper > lvl:
+                        del stack[deeper]
+
+                # A row whose next candidate row is deeper is an aggregating parent node.
+                has_children = idx + 1 < len(candidate_rows) and hierarchy_levels[candidate_rows[idx + 1]][0] > lvl
+                if has_children:
+                    if params.summary_row_strategy == "auto":
+                        excluded_summary_rows.append(
+                            SummaryRowRef(row=r, level="group", label=str(txt) if txt is not None else None)
+                        )
+                    continue
+
+                parent_ancestors[r] = [stack.get(k) for k in range(max_h_level)]
+                kept_after_hierarchy.append(r)
+            candidate_rows = kept_after_hierarchy
+
+    excluded_summary_rows.sort(key=lambda x: x.row)
+
+    # 4. Extract cell values per column (vertical merges + row_header_cols forward-fill).
+    unit_map = params.unit_map or {}
+    cols: list[_RawColumn] = []
+    for idx, c in enumerate(range(c1, c2 + 1)):
+        name = final_names[idx]
+        letter = col_letter(c)
+        unit = unit_map.get(name) or unit_map.get(letter) or _extract_declared_unit(raw_header_texts[idx])
+        cols.append(
+            _RawColumn(
+                name=name,
+                raw_name=raw_header_texts[idx],
+                source_col=c,
+                header_cells=col_header_cells[idx],
+                declared_unit=unit,
+            )
+        )
+
+    last_row_header_val: dict[int, Any] = {}
+    for r in candidate_rows:
+        for idx, c in enumerate(range(c1, c2 + 1)):
+            if params.hierarchy_col is not None and c == params.hierarchy_col:
+                val = hierarchy_levels[r][1]
+            else:
+                val = _cell_display_with_merge(sheet, r, c)
+                if c in row_header_set:
+                    if val not in (None, ""):
+                        last_row_header_val[c] = val
+                    else:
+                        val = last_row_header_val.get(c)
+            cols[idx].values.append(val)
+
+    # Splice parent hierarchy level columns right before the hierarchy_col.
+    if params.hierarchy_col is not None and max_h_level > 0:
+        h_idx = params.hierarchy_col - c1
+        h_col = cols[h_idx]
+        extra_cols: list[_RawColumn] = []
+        for lvl in range(max_h_level):
+            lname = f"{h_col.name}_level_{lvl}"
+            extra_cols.append(
+                _RawColumn(
+                    name=lname,
+                    raw_name=lname,
+                    source_col=h_col.source_col,
+                    header_cells=list(h_col.header_cells),
+                    declared_unit=None,
+                    values=[parent_ancestors[r][lvl] for r in candidate_rows],
+                )
+            )
+        cols = cols[:h_idx] + extra_cols + cols[h_idx:]
+
+    return (
+        cols,
+        candidate_rows,
+        excluded_summary_rows,
+        excluded_hidden_rows,
+        excluded_rows_used,
+        unnamed_cols,
+        duplicate_cols,
+        all_header_cells,
+    )
+
+
+def _extract_transposed_table(
+    sheet: SheetData,
+    r1: int,
+    c1: int,
+    r2: int,
+    c2: int,
+    header_rows: list[int],
+    params: NormalizeRegionParams,
+) -> tuple[
+    list[_RawColumn],
+    list[int],
+    list[str],
+    list[SummaryRowRef],
+    list[int],
+    list[int],
+    list[str],
+    list[str],
+    list[str],
+]:
+    """Transpose a wide matrix (metrics as rows, periods/entities as columns)."""
+    explicit_exclude = set(params.exclude_rows or [])
+    row_hdr_cols = sorted(set(params.row_header_cols or [c1]))
+    for hc in row_hdr_cols:
+        if not (c1 <= hc <= c2):
+            raise EngineError(ErrorCode.INVALID_RANGE, f"row_header_col={hc} outside table columns {c1}..{c2}")
+    row_hdr_set = set(row_hdr_cols)
+    hdr_rows = header_rows or [r1]
+    hdr_row_set = set(hdr_rows)
+
+    hidden_in_region = [r for r in range(r1, r2 + 1) if r not in hdr_row_set and sheet.is_row_hidden(r)]
+    excluded_hidden = [] if params.include_hidden_rows else list(hidden_in_region)
+    excluded_hidden_set = set(excluded_hidden)
+
+    metric_rows: list[int] = []
+    excluded_rows_used: list[int] = []
+    for r in range(r1, r2 + 1):
+        if r in hdr_row_set:
+            continue
+        if r in explicit_exclude:
+            excluded_rows_used.append(r)
+            continue
+        if r in excluded_hidden_set:
+            continue
+        if all(_cell_display_with_merge(sheet, r, c) in (None, "") for c in range(c1, c2 + 1)):
+            continue
+        metric_rows.append(r)
+
+    # First output column holds the original column headers (e.g. "2023", "2024").
+    raw_names: list[str] = []
+    raw_texts: list[str] = []
+    header_cells_per_col: list[list[str]] = []
+    all_header_cells: list[str] = []
+
+    key_parts: list[str] = []
+    key_cells: list[str] = []
+    for hr in hdr_rows:
+        for hc in row_hdr_cols:
+            tok = _clean_header_token(_cell_display_with_merge(sheet, hr, hc))
+            if tok and (not key_parts or key_parts[-1] != tok):
+                key_parts.append(tok)
+            key_cells.append(coord(hr, hc))
+    raw_texts.append(" / ".join(key_parts))
+    raw_names.append(_normalize_col_name(key_parts) or "period")
+    header_cells_per_col.append(key_cells)
+    all_header_cells.extend(key_cells)
+
+    for mr in metric_rows:
+        parts = [_clean_header_token(_cell_display_with_merge(sheet, mr, hc)) for hc in row_hdr_cols]
+        parts = [p for p in parts if p]
+        raw_texts.append(" / ".join(parts))
+        raw_names.append(_normalize_col_name(parts))
+        cells = [coord(mr, hc) for hc in row_hdr_cols]
+        header_cells_per_col.append(cells)
+        all_header_cells.extend(cells)
+
+    final_names, unnamed_cols, duplicate_cols = _deduplicate_column_names(raw_names)
+    unit_map = params.unit_map or {}
+    cols: list[_RawColumn] = []
+    for idx, name in enumerate(final_names):
+        unit = unit_map.get(name) or _extract_declared_unit(raw_texts[idx])
+        cols.append(
+            _RawColumn(
+                name=name,
+                raw_name=raw_texts[idx],
+                source_col=None,
+                header_cells=header_cells_per_col[idx],
+                declared_unit=unit,
+            )
+        )
+
+    data_cols = [c for c in range(c1, c2 + 1) if c not in row_hdr_set]
+    src_rows: list[int] = []
+    src_cols: list[str] = []
+    anchor_row = hdr_rows[0]
+
+    for dc in data_cols:
+        if all(_cell_display_with_merge(sheet, r, dc) in (None, "") for r in (*hdr_rows, *metric_rows)):
+            continue
+        src_rows.append(anchor_row)
+        src_cols.append(col_letter(dc))
+        key_tokens = [_clean_header_token(_cell_display_with_merge(sheet, hr, dc)) for hr in hdr_rows]
+        cols[0].values.append("_".join(p for p in key_tokens if p) or col_letter(dc))
+        for m_idx, mr in enumerate(metric_rows):
+            cols[1 + m_idx].values.append(_cell_display_with_merge(sheet, mr, dc))
+
+    return (
+        cols,
+        src_rows,
+        src_cols,
+        [],
+        excluded_hidden,
+        excluded_rows_used,
+        unnamed_cols,
+        duplicate_cols,
+        all_header_cells,
+    )
+
+
+def _apply_unpivot(
+    cols: list[_RawColumn],
+    src_rows: list[int],
+    params: NormalizeRegionParams,
+) -> tuple[list[_RawColumn], list[int], list[str]]:
+    spec = params.unpivot
+    assert spec is not None
+    by_name = {c.name: c for c in cols}
+    missing = [n for n in (*spec.id_cols, *spec.value_cols) if n not in by_name]
+    if missing:
+        raise EngineError(
+            ErrorCode.INVALID_PARAMS,
+            f"unpivot column(s) not found: {missing}; available columns: {[c.name for c in cols]}",
+        )
+    var_name = _normalize_col_name([spec.var_name]) or spec.var_name
+    val_name = _normalize_col_name([spec.val_name]) or spec.val_name
+    if var_name in spec.id_cols or val_name in spec.id_cols or var_name == val_name:
+        raise EngineError(ErrorCode.INVALID_PARAMS, f"unpivot var_name/val_name conflict with id_cols: {var_name!r}, {val_name!r}")
+
+    out_cols: list[_RawColumn] = [
+        _RawColumn(
+            name=c.name,
+            raw_name=c.raw_name,
+            source_col=c.source_col,
+            header_cells=list(c.header_cells),
+            declared_unit=c.declared_unit,
+        )
+        for c in (by_name[n] for n in spec.id_cols)
+    ]
+    var_col = _RawColumn(name=var_name, raw_name=spec.var_name, source_col=None, header_cells=[], declared_unit=None)
+    val_col = _RawColumn(name=val_name, raw_name=spec.val_name, source_col=None, header_cells=[], declared_unit=None)
+    out_src_rows: list[int] = []
+    out_src_cols: list[str] = []
+
+    val_sources = [by_name[n] for n in spec.value_cols]
+    for r_idx, src_row in enumerate(src_rows):
+        for vc in val_sources:
+            for i, id_name in enumerate(spec.id_cols):
+                out_cols[i].values.append(by_name[id_name].values[r_idx])
+            var_col.values.append(vc.raw_name or vc.name)
+            val_col.values.append(vc.values[r_idx])
+            out_src_rows.append(src_row)
+            out_src_cols.append(col_letter(vc.source_col) if vc.source_col else "")
+
+    out_cols.extend([var_col, val_col])
+    return out_cols, out_src_rows, out_src_cols
+
+
+def _compress_row_ranges(rows: list[int]) -> list[list[int]]:
+    if not rows:
+        return []
+    ordered = sorted(set(rows))
+    ranges: list[list[int]] = [[ordered[0], ordered[0]]]
+    for r in ordered[1:]:
+        if r == ranges[-1][1] + 1:
+            ranges[-1][1] = r
+        else:
+            ranges.append([r, r])
+    return ranges
+
+
+def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) -> ToolEnvelope:
+    wb = ctx.workbook()
+    sheet, r1, c1, r2, c2, header_rows, auto_summaries = _resolve_target_region(wb, params)
+    table_id = params.table_name
+    source_range = range_ref(r1, c1, r2, c2)
+    explicit_exclude = set(params.exclude_rows or [])
+
+    # 1. Gate #4 Formula Fidelity HARD_BLOCK — checked before any DuckDB mutation.
+    g4_scan = scan_formula_fidelity(sheet, r1, c1, r2, c2, excluded_rows=explicit_exclude)
+    if g4_scan.blocked:
+        items, verdicts = evaluate_gate_4_block(sheet, g4_scan, table_id)
+        err_code = ErrorCode.FORMULA_ERROR if g4_scan.formula_errors else ErrorCode.UNCACHED_FORMULA
+        return envelope(
+            "hard_blocked",
+            {
+                "table_id": table_id,
+                "table_name": params.table_name,
+                "sheet": sheet.name,
+                "source_range": source_range,
+                "query_ready": False,
+                "gate_verdicts": [v.model_dump(mode="json") for v in verdicts],
+                "formula_errors": [f"{sheet.name}!{c.coord}" for c in g4_scan.formula_errors],
+                "uncached_formulas": [f"{sheet.name}!{c.coord}" for c in g4_scan.uncached_formulas],
+            },
+            error_code=err_code,
+            gates_and_traps=items,
+            ledger_ref=LedgerRef(table_id=table_id),
+            next_actions=[
+                NextAction(
+                    tool="peek_region",
+                    reason="Inspect the flagged formula error or uncached formula cells",
+                    suggested_params={"sheet": sheet.name, "range": source_range},
+                )
+            ],
+        )
+
+    # 2. Extract rows & columns (standard or transposed, plus optional unpivot).
+    src_cols: list[str] | None = None
+    if params.transpose:
+        (
+            cols,
+            src_rows,
+            src_cols,
+            excluded_summary_rows,
+            excluded_hidden_rows,
+            excluded_rows_used,
+            unnamed_cols,
+            duplicate_cols,
+            all_header_cells,
+        ) = _extract_transposed_table(sheet, r1, c1, r2, c2, header_rows, params)
+    else:
+        (
+            cols,
+            src_rows,
+            excluded_summary_rows,
+            excluded_hidden_rows,
+            excluded_rows_used,
+            unnamed_cols,
+            duplicate_cols,
+            all_header_cells,
+        ) = _extract_standard_table(sheet, r1, c1, r2, c2, header_rows, auto_summaries, params)
+
+    if params.unpivot is not None:
+        cols, src_rows, src_cols = _apply_unpivot(cols, src_rows, params)
+
+    row_count = len(src_rows)
+
+    # 3. Type inference + Gate #4 Date/Long-ID coercion.
+    profiles: list[ColumnProfile] = []
+    duckdb_columns: list[tuple[str, str]] = []
+    coerced_cols: list[list[Any]] = []
+    for col in cols:
+        inferred, sql_type, coerced = infer_and_coerce_column(col.name, col.values)
+        null_count = sum(1 for v in coerced if v is None)
+        profiles.append(
+            ColumnProfile(
+                name=col.name,
+                source_column=col_letter(col.source_col) if col.source_col else None,
+                header_cells=col.header_cells,
+                inferred_type=inferred,
+                declared_unit=col.declared_unit,
+                is_summary_column=False,
+                null_count=null_count,
+                numeric_summary=None,
+            )
+        )
+        duckdb_columns.append((col.name, sql_type))
+        coerced_cols.append(coerced)
+
+    # 4. Evaluate Gate #1 and Gate #3 (+ Gate #4 PASS verdict).
+    g1_items, g1_verdicts = evaluate_gate_1(
+        sheet,
+        table_id,
+        unnamed_cols=unnamed_cols,
+        duplicate_cols=duplicate_cols,
+        row_count=row_count,
+        header_cells=all_header_cells,
+    )
+    hidden_in_region = sorted(
+        r for r in range((max(header_rows) + 1) if header_rows else r1, r2 + 1) if sheet.is_row_hidden(r)
+    )
+    g3_items, g3_verdicts = evaluate_gate_3(
+        sheet,
+        table_id,
+        c1=c1,
+        c2=c2,
+        hidden_rows_in_region=hidden_in_region,
+        excluded_hidden_rows=excluded_hidden_rows,
+        include_hidden_rows=params.include_hidden_rows,
+    )
+    g4_pass = GateVerdict(
+        gate_id="G4_FORMULA_FIDELITY",
+        verdict="PASS",
+        message="No formula errors or uncached formulas in region; dates and long IDs protected",
+    )
+
+    all_items = [*g1_items, *g3_items]
+    all_verdicts = [*g1_verdicts, *g3_verdicts, g4_pass]
+
+    # 5. Resolve Gate Overrides for any SOFT_BLOCK / CLARIFY gates.
+    all_items, all_verdicts, applied_overrides, remaining_blocks = apply_gate_overrides(
+        table_id, all_items, all_verdicts, params.override_gates
+    )
+
+    verification_basis: VerificationBasis = "no_source_checksum"
+    blocked = bool(remaining_blocks)
+    status_label = "soft_blocked" if blocked else ("overridden" if applied_overrides else "query_ready")
+    query_ready = not blocked
+
+    # 6. Persist to session DuckDB: materialize physical table ONLY when query_ready.
+    db = ctx.db
+    if query_ready:
+        phys_cols = list(duckdb_columns) + [("__src_sheet", "VARCHAR"), ("__src_row", "INTEGER")]
+        if src_cols is not None:
+            phys_cols.append(("__src_col", "VARCHAR"))
+        rows_to_insert: list[list[Any]] = []
+        for i in range(row_count):
+            row_vals = [coerced_cols[c_i][i] for c_i in range(len(cols))]
+            row_vals.extend([sheet.name, src_rows[i]])
+            if src_cols is not None:
+                row_vals.append(src_cols[i])
+            rows_to_insert.append(row_vals)
+        db.create_table_from_rows(table_id, phys_cols, rows_to_insert)
+
+    version = db.register_canonical_table(
+        CanonicalTableRecord(
+            table_id=table_id,
+            table_name=params.table_name,
+            sheet=sheet.name,
+            source_range=source_range,
+            region_id=params.region_id,
+            status=status_label,
+            verification_basis=verification_basis,
+            row_count=row_count,
+            columns=[p.model_dump(mode="json") for p in profiles],
+            source_coordinates={
+                "__src_sheet": sheet.name,
+                "row_ranges": _compress_row_ranges(src_rows),
+                "column_map": {p.name: p.source_column for p in profiles if p.source_column},
+            },
+            excluded_summary_rows=[s.model_dump(mode="json") for s in excluded_summary_rows],
+            excluded_hidden_rows=excluded_hidden_rows,
+            excluded_rows=excluded_rows_used,
+            gate_verdicts=[v.model_dump(mode="json") for v in all_verdicts],
+            table_traps=[],
+            gate_overrides=[o.model_dump(mode="json") for o in applied_overrides],
+        )
+    )
+
+    data = NormalizeRegionData(
+        table_id=table_id,
+        table_name=params.table_name,
+        version=version,
+        sheet=sheet.name,
+        source_range=source_range,
+        query_ready=query_ready,
+        row_count=row_count,
+        columns=profiles,
+        excluded_summary_rows=excluded_summary_rows,
+        excluded_hidden_rows=excluded_hidden_rows,
+        excluded_rows=excluded_rows_used,
+        verification_basis=verification_basis,
+        reconciliation_checks=[],
+        gate_verdicts=all_verdicts,
+        table_traps=[],
+        gate_overrides=applied_overrides,
+    )
+
+    if blocked:
+        return envelope(
+            "soft_blocked",
+            data,
+            error_code=remaining_blocks[0].id or GATE_STRUCTURE,
+            gates_and_traps=all_items,
+            ledger_ref=LedgerRef(table_id=table_id),
+            next_actions=[
+                NextAction(
+                    tool="peek_region",
+                    reason="Inspect headers/rows to supply explicit header_rows or data_range",
+                    suggested_params={"sheet": sheet.name, "range": source_range},
+                ),
+                NextAction(
+                    tool="normalize_region",
+                    reason="Retry with corrected header_rows/data_range or reasoned override_gates",
+                    suggested_params={"sheet": sheet.name, "data_range": source_range, "table_name": params.table_name},
+                ),
+            ],
+        )
+
+    return envelope(
+        "ok",
+        data,
+        gates_and_traps=all_items,
+        ledger_ref=LedgerRef(table_id=table_id),
+    )
