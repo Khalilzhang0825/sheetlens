@@ -9,6 +9,8 @@ export interface CliOptions {
   provider?: string;
   model?: string;
   maxTurns: number;
+  traceReplay?: boolean;
+  exportHtmlTrace?: string;
 }
 
 export type ParseCliResult =
@@ -39,6 +41,8 @@ export function formatCliHelp(): string {
     "  -p, --provider <id>         LLM provider id (e.g. anthropic, openai, google)",
     "  -m, --model <id>            Model id or provider/model (e.g. openai/gpt-4o)",
     "      --max-turns <n>         Maximum Analyst turns (default: 15)",
+    "      --trace-replay          Embed collapsible investigation trace replay into HTML Evidence Reports",
+    "      --export-html-trace <f> Export standalone offline HTML Evidence & Trace Replay report to <f>",
     "  -h, --help                  Show this help message",
   ].join("\n");
 }
@@ -60,6 +64,8 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
   let provider: string | undefined;
   let model: string | undefined;
   let maxTurns = 15;
+  let traceReplay = false;
+  let exportHtmlTrace: string | undefined;
   const positionals: string[] = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -69,6 +75,21 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
     }
     if (arg === "--verify") {
       verify = true;
+      continue;
+    }
+    if (arg === "--trace-replay") {
+      traceReplay = true;
+      continue;
+    }
+    if (arg === "--export-html-trace") {
+      exportHtmlTrace = readNextValue(argv, i, arg);
+      traceReplay = true;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--export-html-trace=")) {
+      exportHtmlTrace = arg.slice("--export-html-trace=".length);
+      traceReplay = true;
       continue;
     }
     if (arg === "-w" || arg === "--workbook") {
@@ -187,6 +208,8 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
       provider,
       model,
       maxTurns,
+      ...(traceReplay ? { traceReplay: true } : {}),
+      ...(exportHtmlTrace ? { exportHtmlTrace } : {}),
     },
   };
 }

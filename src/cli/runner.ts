@@ -12,6 +12,12 @@ import {
 import { CliUsageError, parseCliArgs, type CliOptions } from "./args.js";
 import { resolveCliModelAndStream } from "./model-resolver.js";
 import { ReadlineClarificationHandler } from "./readline-clarifier.js";
+import {
+  appendAgentEventToTrace,
+  injectTraceReplayIntoHtml,
+  renderStandaloneTraceReplayHtml,
+  type TraceReplayEvent,
+} from "../web/trace-replay.js";
 
 export interface CliDependencies {
   stdin?: NodeJS.ReadableStream;
@@ -100,6 +106,8 @@ export async function runCli(argv: string[], deps: CliDependencies = {}): Promis
       ? new EvalAutoClarificationHandler()
       : new ReadlineClarificationHandler({ input: stdin, output: stdout }));
 
+  const traceEvents: TraceReplayEvent[] = [];
+
   const runtime = new SheetLensRuntime({
     sessionDir,
     workbookPath: resolvedWorkbook,
@@ -112,18 +120,48 @@ export async function runCli(argv: string[], deps: CliDependencies = {}): Promis
     verify: options.verify,
     supervisorOptions: deps.supervisorOptions,
     onCriticEvent: (event) => {
+      appendAgentEventToTrace(traceEvents, "critic", event);
       const line = formatProgressEvent("critic", event);
       if (line) stderr.write(line);
     },
   });
 
   const unsubscribe = runtime.subscribe((event) => {
+    appendAgentEventToTrace(traceEvents, "analyst", event);
     const line = formatProgressEvent("analyst", event);
     if (line) stderr.write(line);
   });
 
   try {
     const result = await runtime.run(options.question, { verify: options.verify });
+
+    if (options.traceReplay || options.exportHtmlTrace) {
+      let enrichedHtmlContent: string | undefined;
+      for (const d of result.auditTrailer.deliverables) {
+        if (d.format === "html_report" && d.artifact_path && fs.existsSync(d.artifact_path)) {
+          const rawHtml = fs.readFileSync(d.artifact_path, "utf8");
+          const enriched = injectTraceReplayIntoHtml(rawHtml, traceEvents);
+          fs.writeFileSync(d.artifact_path, enriched, "utf8");
+          if (!enrichedHtmlContent) {
+            enrichedHtmlContent = enriched;
+          }
+        }
+      }
+      if (options.exportHtmlTrace) {
+        const targetPath = path.resolve(options.exportHtmlTrace);
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        const htmlToWrite =
+          enrichedHtmlContent ??
+          renderStandaloneTraceReplayHtml({
+            title: "SheetLens Investigation Report",
+            question: options.question,
+            workbookName: path.basename(resolvedWorkbook),
+            result,
+            traceEvents,
+          });
+        fs.writeFileSync(targetPath, htmlToWrite, "utf8");
+      }
+    }
 
     stdout.write("\n=== Verified Answer ===\n");
     stdout.write(`${result.finalText || "(no text output)"}\n`);
