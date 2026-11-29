@@ -10,18 +10,27 @@ table-level Analytical Traps into this module cleanly.
 from __future__ import annotations
 
 import datetime as dt
+import math
 import re
+import unicodedata
 from dataclasses import dataclass
+from typing import Any, Sequence
 
 from .contracts import (
     GATE_FORMULA_FIDELITY,
     GATE_HIDDEN_FILTER,
     GATE_STRUCTURE,
+    GATE_SUMMARY_RECONCILIATION,
+    GATE_UNIT_SCALE,
     ColumnInferredType,
+    ColumnProfile,
     GateOverrideRecord,
     GateOverrideRequest,
     GateTrapItem,
     GateVerdict,
+    ReconciliationCheck,
+    SummaryRowRef,
+    VerificationBasis,
 )
 from .coords import col_letter, coord
 from .reader import CellRecord, SheetData
@@ -40,6 +49,18 @@ _ID_HEADER_RE = re.compile(
 )
 _MEASURE_HEADER_RE = re.compile(
     r"(?:金额|收入|营收|成本|费用|利润|资产|负债|权益|销量|数量|人数|客流|单价|总额|预算|实际|元|万元|亿元|amount|revenue|cost|sales|price|qty|count|total|profit|budget)",
+    re.I,
+)
+_NON_ADDITIVE_HEADER_RE = re.compile(
+    r"(?:率|比|占比|比例|均|平均|单价|客单价|rate|ratio|pct|share|percent|avg|mean|median|price|margin)",
+    re.I,
+)
+_SUMMARY_COL_HEADER_RE = re.compile(
+    r"(?:合计|总计|汇总|小计|(?:^|_)total(?:$|_)|(?:^|_)subtotal(?:$|_)|(?:^|_)sum(?:$|_))",
+    re.I,
+)
+_HORIZONTAL_SUM_RE = re.compile(
+    r"^=\s*SUM\s*\(\s*\$?([A-Z]{1,3})\$?(\d+)\s*:\s*\$?([A-Z]{1,3})\$?(\d+)\s*\)\s*$",
     re.I,
 )
 
@@ -347,6 +368,433 @@ def evaluate_gate_3(
     )
     verdict = GateVerdict(gate_id=GATE_HIDDEN_FILTER, verdict="WARN", message=msg, cells=cells)
     return [item], [verdict]
+
+
+# ---------------------------------------------------------------------------
+# Gate #5: Unit & Scale Conflict + unit_map conversion
+# ---------------------------------------------------------------------------
+
+_UNIT_SCALE: dict[str, tuple[str, float]] = {
+    "元": ("cny", 1.0),
+    "rmb": ("cny", 1.0),
+    "cny": ("cny", 1.0),
+    "¥": ("cny", 1.0),
+    "￥": ("cny", 1.0),
+    "千": ("cny", 1_000.0),
+    "千元": ("cny", 1_000.0),
+    "k": ("cny", 1_000.0),
+    "万": ("cny", 10_000.0),
+    "万元": ("cny", 10_000.0),
+    "m": ("cny", 1_000_000.0),
+    "亿": ("cny", 100_000_000.0),
+    "亿元": ("cny", 100_000_000.0),
+    "usd": ("usd", 1.0),
+    "$": ("usd", 1.0),
+    "g": ("weight", 1.0),
+    "kg": ("weight", 1_000.0),
+    "t": ("weight", 1_000_000.0),
+    "吨": ("weight", 1_000_000.0),
+    "件": ("count", 1.0),
+    "台": ("count", 1.0),
+    "个": ("count", 1.0),
+    "套": ("count", 1.0),
+}
+_PREFIX_UNIT_VAL_RE = re.compile(r"^([¥￥$])\s*([+-]?\d[\d,]*(?:\.\d+)?)$")
+_SUFFIX_UNIT_VAL_RE = re.compile(
+    r"^([+-]?\d[\d,]*(?:\.\d+)?)\s*(亿元|万元|千元|元|亿|万|千|USD|CNY|RMB|kg|吨|件|台|个|套|[kKmM])$",
+    re.I,
+)
+_LARGE_UNIT_SUSPICION_THRESHOLD: dict[str, float] = {
+    "万": 100_000.0,
+    "万元": 100_000.0,
+    "千": 1_000_000.0,
+    "千元": 1_000_000.0,
+    "亿": 10_000.0,
+    "亿元": 10_000.0,
+}
+
+
+def parse_unit_bearing_number(value: object) -> tuple[float, str] | None:
+    """If ``value`` is a string like ``'15.2万'`` or ``'¥1,200'``, return ``(num, unit_token)``."""
+    if not isinstance(value, str):
+        return None
+    s = unicodedata.normalize("NFKC", value).strip()
+    if not s:
+        return None
+    m = _PREFIX_UNIT_VAL_RE.match(s)
+    if m:
+        return float(m.group(2).replace(",", "")), m.group(1)
+    m = _SUFFIX_UNIT_VAL_RE.match(s)
+    if m:
+        return float(m.group(1).replace(",", "")), m.group(2)
+    return None
+
+
+def _canonical_unit_key(unit: str) -> str:
+    return unicodedata.normalize("NFKC", unit).strip().lower()
+
+
+def convert_unit_value(value: object, target_unit: str | None) -> tuple[object, bool]:
+    """Convert a unit-bearing string or raw number to ``target_unit``."""
+    if value is None or value == "":
+        return value, False
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value, False
+    parsed = parse_unit_bearing_number(value)
+    if parsed is None:
+        return value, False
+    num, src_unit = parsed
+    if target_unit is None:
+        return value, False
+    src_info = _UNIT_SCALE.get(_canonical_unit_key(src_unit))
+    dst_info = _UNIT_SCALE.get(_canonical_unit_key(target_unit))
+    if src_info is None or dst_info is None or src_info[0] != dst_info[0]:
+        return value, True
+    scaled = num * (src_info[1] / dst_info[1])
+    if math.isfinite(scaled) and scaled.is_integer() and abs(scaled) < 2**53:
+        return int(scaled), False
+    return scaled, False
+
+
+def extract_banner_unit(context_texts: Sequence[str]) -> str | None:
+    for text in context_texts:
+        m = re.search(r"单位\s*[：:]\s*([^\s/；;，,]+)", text)
+        if m:
+            u = m.group(1).strip()
+            if "/" not in u:
+                return u
+    return None
+
+
+def evaluate_gate_5(
+    sheet: SheetData,
+    table_id: str,
+    *,
+    source_cols: Sequence[int | None],
+    raw_columns_values: Sequence[Sequence[Any]],
+    coerced_profiles: Sequence[ColumnProfile],
+    unit_map: dict[str, str] | None,
+    banner_unit: str | None,
+    src_rows: Sequence[int],
+) -> tuple[list[GateTrapItem], list[GateVerdict]]:
+    items: list[GateTrapItem] = []
+    worst = "PASS"
+    messages: list[str] = []
+    all_cells: list[str] = []
+
+    for idx, profile in enumerate(coerced_profiles):
+        raw_vals = raw_columns_values[idx]
+        src_col = source_cols[idx]
+        has_explicit_unit_map = bool(
+            unit_map and (profile.name in unit_map or (src_col is not None and col_letter(src_col) in unit_map))
+        )
+
+        unit_hits: list[tuple[int, str, str]] = []
+        raw_nums = 0
+        for r_i, v in enumerate(raw_vals):
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                raw_nums += 1
+            else:
+                parsed = parse_unit_bearing_number(v)
+                if parsed is not None:
+                    unit_hits.append((r_i, str(v), parsed[1]))
+
+        if unit_hits:
+            distinct_units = sorted({_canonical_unit_key(u) for _, _, u in unit_hits})
+            converted_cleanly = has_explicit_unit_map and profile.inferred_type in ("integer", "float")
+            if not converted_cleanly and (raw_nums > 0 or len(distinct_units) >= 2 or has_explicit_unit_map):
+                worst = "SOFT_BLOCK"
+                cells = [
+                    f"{sheet.name}!{coord(src_rows[r_i], src_col)}"
+                    for r_i, _, _ in unit_hits[:10]
+                    if src_col is not None and r_i < len(src_rows)
+                ]
+                all_cells.extend(cells)
+                sample_vals = [raw for _, raw, _ in unit_hits[:4]]
+                msg = (
+                    f"Unit/scale conflict in column '{profile.name}': mixed units {distinct_units} "
+                    f"(e.g. {sample_vals}) with {raw_nums} raw number(s); pass unit_map or override"
+                )
+                messages.append(msg)
+                items.append(
+                    GateTrapItem(
+                        kind="gate",
+                        id=GATE_UNIT_SCALE,
+                        severity="SOFT_BLOCK",
+                        message=msg,
+                        cells=cells,
+                        table_id=table_id,
+                        details={
+                            "column": profile.name,
+                            "units_found": distinct_units,
+                            "raw_numeric_count": raw_nums,
+                            "unit_bearing_count": len(unit_hits),
+                        },
+                        overridable=True,
+                    )
+                )
+                continue
+
+        if profile.inferred_type in ("integer", "float") and profile.numeric_summary is not None:
+            if _NON_ADDITIVE_HEADER_RE.search(profile.name) or _ID_HEADER_RE.search(profile.name):
+                continue
+            unit_to_check = profile.declared_unit or banner_unit
+            if not unit_to_check:
+                continue
+            threshold = _LARGE_UNIT_SUSPICION_THRESHOLD.get(_canonical_unit_key(unit_to_check))
+            if threshold is not None and profile.numeric_summary.max >= threshold:
+                if worst == "PASS":
+                    worst = "WARN"
+                msg = (
+                    f"Scale suspicion in '{profile.name}': declared unit is '{unit_to_check}' "
+                    f"while values reach {profile.numeric_summary.max:g} (non-blocking warning)"
+                )
+                messages.append(msg)
+                items.append(
+                    GateTrapItem(
+                        kind="gate",
+                        id=GATE_UNIT_SCALE,
+                        severity="WARN",
+                        message=msg,
+                        cells=[f"{sheet.name}!{c}" for c in profile.header_cells],
+                        table_id=table_id,
+                        details={
+                            "column": profile.name,
+                            "declared_unit": unit_to_check,
+                            "max": profile.numeric_summary.max,
+                            "median": profile.numeric_summary.median,
+                            "threshold": threshold,
+                        },
+                        overridable=False,
+                    )
+                )
+
+    verdict = GateVerdict(
+        gate_id=GATE_UNIT_SCALE,
+        verdict=worst,  # type: ignore[arg-type]
+        message="; ".join(messages) if messages else "Unit and scale check passed",
+        cells=all_cells,
+    )
+    return items, [verdict]
+
+
+# ---------------------------------------------------------------------------
+# Gate #2: Hierarchical Summary Row Reconciliation & Horizontal Summary Cols
+# ---------------------------------------------------------------------------
+
+
+def is_horizontal_summary_column(
+    sheet: SheetData,
+    col_name: str,
+    raw_header: str,
+    src_col: int | None,
+    detail_rows: Sequence[int],
+) -> bool:
+    """Detect horizontal total/subtotal columns (e.g. ``上半年合计``, ``Q3合计``, ``合计``)."""
+    if _NON_ADDITIVE_HEADER_RE.search(raw_header) or _NON_ADDITIVE_HEADER_RE.search(col_name):
+        return False
+    if _SUMMARY_COL_HEADER_RE.search(raw_header) or _SUMMARY_COL_HEADER_RE.search(col_name):
+        return True
+    if src_col is None or not detail_rows:
+        return False
+
+    h_sums = 0
+    non_empty = 0
+    for r in detail_rows:
+        rec = sheet.cell(r, src_col)
+        if rec is None or rec.value in (None, ""):
+            continue
+        non_empty += 1
+        if rec.formula:
+            m = _HORIZONTAL_SUM_RE.match(rec.formula.strip())
+            if m and int(m.group(2)) == r and int(m.group(4)) == r and m.group(1).upper() != m.group(3).upper():
+                h_sums += 1
+    return non_empty > 0 and h_sums >= max(1, (non_empty + 1) // 2)
+
+
+def is_summable_column(
+    sheet: SheetData,
+    profile: ColumnProfile,
+    raw_header: str,
+    src_col: int | None,
+    sample_rows: Sequence[int],
+) -> bool:
+    if profile.inferred_type not in ("integer", "float"):
+        return False
+    if _NON_ADDITIVE_HEADER_RE.search(raw_header) or _NON_ADDITIVE_HEADER_RE.search(profile.name):
+        return False
+    if src_col is not None and sample_rows:
+        pct_cells = sum(
+            1
+            for r in sample_rows
+            if (rec := sheet.cell(r, src_col)) is not None and "%" in (rec.number_format or "")
+        )
+        if pct_cells > 0 and pct_cells >= len(sample_rows) / 2:
+            return False
+    return True
+
+
+def _numeric_cell_in_unit(value: object, target_unit: str | None) -> float | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if math.isfinite(float(value)) else None
+    converted, err = convert_unit_value(value, target_unit)
+    if not err and isinstance(converted, (int, float)) and not isinstance(converted, bool):
+        return float(converted)
+    return None
+
+
+def _within_reconciliation_tolerance(recorded: float, recomputed: float) -> bool:
+    tol = max(0.01, 1e-6 * max(abs(recorded), abs(recomputed)))
+    return abs(recorded - recomputed) <= tol
+
+
+def evaluate_gate_2(
+    sheet: SheetData,
+    table_id: str,
+    *,
+    excluded_summary_rows: Sequence[SummaryRowRef],
+    all_source_rows_in_order: Sequence[int],
+    visible_detail_rows_set: set[int],
+    hierarchy_summary_children: dict[int, list[int]] | None,
+    profiles: Sequence[ColumnProfile],
+    raw_headers: Sequence[str],
+    source_cols: Sequence[int | None],
+    unit_map: dict[str, str] | None,
+) -> tuple[VerificationBasis, list[ReconciliationCheck], list[GateTrapItem], list[GateVerdict]]:
+    """Reconcile hierarchical ``group`` and ``total`` Summary Rows against detail sums."""
+    if not excluded_summary_rows:
+        return (
+            "no_source_checksum",
+            [],
+            [],
+            [GateVerdict(gate_id=GATE_SUMMARY_RECONCILIATION, verdict="PASS", message="No source summary rows (no_source_checksum)")],
+        )
+
+    summary_map = {s.row: s for s in excluded_summary_rows}
+    all_detail_rows = [r for r in all_source_rows_in_order if r not in summary_map]
+
+    summary_scopes: dict[int, list[int]] = {}
+    if hierarchy_summary_children:
+        for s in excluded_summary_rows:
+            if s.row in hierarchy_summary_children:
+                summary_scopes[s.row] = hierarchy_summary_children[s.row]
+
+    current_group: list[int] = []
+    seen_details: list[int] = []
+    for r in all_source_rows_in_order:
+        s = summary_map.get(r)
+        if s is None:
+            current_group.append(r)
+            seen_details.append(r)
+            continue
+        if s.row in summary_scopes:
+            current_group = []
+            continue
+        if s.level == "group":
+            summary_scopes[s.row] = list(current_group)
+            current_group = []
+        else:
+            summary_scopes[s.row] = list(seen_details) if seen_details else list(all_detail_rows)
+            current_group = []
+
+    checks: list[ReconciliationCheck] = []
+    mismatches: list[ReconciliationCheck] = []
+
+    for idx, profile in enumerate(profiles):
+        src_col = source_cols[idx]
+        if src_col is None:
+            continue
+        if not is_summable_column(sheet, profile, raw_headers[idx], src_col, all_detail_rows):
+            continue
+        target_unit = (unit_map or {}).get(profile.name) or (unit_map or {}).get(col_letter(src_col)) or profile.declared_unit
+
+        for s in excluded_summary_rows:
+            scope_all = summary_scopes.get(s.row, [])
+            if not scope_all:
+                continue
+            rec_val = _numeric_cell_in_unit(sheet.value(s.row, src_col), target_unit)
+            if rec_val is None:
+                continue
+
+            all_nums = [n for r in scope_all if (n := _numeric_cell_in_unit(sheet.value(r, src_col), target_unit)) is not None]
+            vis_nums = [
+                n
+                for r in scope_all
+                if r in visible_detail_rows_set and (n := _numeric_cell_in_unit(sheet.value(r, src_col), target_unit)) is not None
+            ]
+            recomp_all = float(sum(all_nums))
+            recomp_vis = float(sum(vis_nums))
+
+            if _within_reconciliation_tolerance(rec_val, recomp_all):
+                recomp = recomp_all
+                ok = True
+            elif len(vis_nums) != len(all_nums) and _within_reconciliation_tolerance(rec_val, recomp_vis):
+                recomp = recomp_vis
+                ok = True
+            else:
+                recomp = recomp_all
+                ok = False
+
+            delta = round(rec_val - recomp, 6)
+            cell_ref = f"{sheet.name}!{coord(s.row, src_col)}"
+            chk = ReconciliationCheck(
+                summary_row=s.row,
+                level=s.level,
+                column=profile.name,
+                recorded=rec_val,
+                recomputed=round(recomp, 6),
+                delta=delta,
+                ok=ok,
+                cells=[cell_ref],
+            )
+            checks.append(chk)
+            if not ok:
+                mismatches.append(chk)
+
+    if not checks:
+        return (
+            "no_source_checksum",
+            [],
+            [],
+            [GateVerdict(gate_id=GATE_SUMMARY_RECONCILIATION, verdict="PASS", message="Summary rows present without summable numeric checksum cells (no_source_checksum)")],
+        )
+
+    if mismatches:
+        mismatch_cells = [c for m in mismatches for c in m.cells]
+        summary_strs = [
+            f"{m.cells[0]} ({m.level} '{m.column}'): recorded={m.recorded:g}, recomputed={m.recomputed:g}, delta={m.delta:g}"
+            for m in mismatches[:5]
+        ]
+        msg = f"Reconciliation Mismatch on {len(mismatches)} cell(s): " + "; ".join(summary_strs)
+        item = GateTrapItem(
+            kind="gate",
+            id=GATE_SUMMARY_RECONCILIATION,
+            severity="SOFT_BLOCK",
+            message=msg,
+            cells=mismatch_cells,
+            table_id=table_id,
+            details={
+                "mismatch_count": len(mismatches),
+                "mismatches": [m.model_dump(mode="json") for m in mismatches],
+            },
+            overridable=True,
+        )
+        verdict = GateVerdict(
+            gate_id=GATE_SUMMARY_RECONCILIATION,
+            verdict="SOFT_BLOCK",
+            message=msg,
+            cells=mismatch_cells,
+        )
+        return "mismatch", checks, [item], [verdict]
+
+    verdict = GateVerdict(
+        gate_id=GATE_SUMMARY_RECONCILIATION,
+        verdict="PASS",
+        message=f"All {len(checks)} hierarchical summary check(s) reconciled within tolerance",
+    )
+    return "reconciled", checks, [], [verdict]
 
 
 # ---------------------------------------------------------------------------

@@ -185,11 +185,19 @@ def test_gate4_empty_string_formula_passes_cleanly_with_multilevel_merge_and_hid
             ("华东", "上海店", 1000, "ok", "MultiLevel", 4),
             ("华东", "杭州店", 500, None, "MultiLevel", 5),
         ]
-        # include_hidden_rows=True includes row 6 while still warning via Gate #3
+        # include_hidden_rows=True includes row 6 (which causes 合计=1500 to mismatch 1500+999) unless overridden
         res2 = _call(
             ctx,
             "normalize_region",
-            {"sheet": "MultiLevel", "region_id": "MultiLevel!R1", "table_name": "ml_sales", "include_hidden_rows": True},
+            {
+                "sheet": "MultiLevel",
+                "region_id": "MultiLevel!R1",
+                "table_name": "ml_sales",
+                "include_hidden_rows": True,
+                "override_gates": [
+                    {"gate_id": "G2_SUMMARY_RECONCILIATION", "reason": "Source total excludes hidden closed store row 6"}
+                ],
+            },
         )
         assert res2["status"] == "ok" and res2["data"]["version"] == 2
         assert res2["data"]["row_count"] == 3 and res2["data"]["excluded_hidden_rows"] == []
@@ -364,9 +372,20 @@ def test_real_synthetic_workbooks_normalize_and_hard_block(tmp_path):
     if not SYNTH_DIR.exists():
         pytest.skip("synthetic workbooks not present")
 
-    # 01_finance_pnl_q3: multi-level header + vertical merges + hidden row 8 + group/total summary rows
+    # 01_finance_pnl_q3: multi-level header + vertical merges + hidden row 8 + group/total summary rows (华南小计 mismatch overridden)
     with SessionContext(tmp_path / "s1", SYNTH_DIR / "01_finance_pnl_q3.xlsx") as ctx:
-        res = _call(ctx, "normalize_region", {"sheet": "利润表", "region_id": "利润表!R1", "table_name": "pnl"})
+        res = _call(
+            ctx,
+            "normalize_region",
+            {
+                "sheet": "利润表",
+                "region_id": "利润表!R1",
+                "table_name": "pnl",
+                "override_gates": [
+                    {"gate_id": "G2_SUMMARY_RECONCILIATION", "reason": "Proceeding with detail rows while investigating 华南小计 manual adjustment"}
+                ],
+            },
+        )
         assert res["status"] == "ok"
         d = res["data"]
         assert d["excluded_hidden_rows"] == [8]
@@ -407,7 +426,15 @@ def test_real_synthetic_workbooks_normalize_and_hard_block(tmp_path):
         ok_sub = _call(
             ctx,
             "normalize_region",
-            {"sheet": "费用分摊", "data_range": "A4:C16", "table_name": "exp_sub", "hierarchy_col": 1},
+            {
+                "sheet": "费用分摊",
+                "data_range": "A4:C16",
+                "table_name": "exp_sub",
+                "hierarchy_col": 1,
+                "override_gates": [
+                    {"gate_id": "G2_SUMMARY_RECONCILIATION", "reason": "Investigating 公司合计 -95 mismatch using leaf rows"}
+                ],
+            },
         )
         assert ok_sub["status"] == "ok"
         assert ok_sub["data"]["row_count"] == 8

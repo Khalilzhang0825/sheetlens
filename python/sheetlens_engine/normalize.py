@@ -28,15 +28,21 @@ from .envelope import envelope
 from .errors import EngineError
 from .gates import (
     apply_gate_overrides,
+    convert_unit_value,
     evaluate_gate_1,
+    evaluate_gate_2,
     evaluate_gate_3,
     evaluate_gate_4_block,
+    evaluate_gate_5,
+    extract_banner_unit,
     infer_and_coerce_column,
+    is_horizontal_summary_column,
     scan_formula_fidelity,
 )
 from .reader import SheetData, WorkbookData
 from .session import SessionContext
 from .session_db import CanonicalTableRecord
+from .traps import ColumnSample, compute_tukey_summary, scan_table_traps
 
 _HEADER_SEP_RE = re.compile(r"[\s\(\)（）\[\]【】/\\,:;：；]+")
 _UNIT_PAREN_RE = re.compile(r"[（(]([^()（）]{1,12})[)）]\s*$")
@@ -89,11 +95,11 @@ def _cell_display_with_merge(sheet: SheetData, r: int, c: int) -> Any:
 
 def _resolve_target_region(
     wb: WorkbookData, params: NormalizeRegionParams
-) -> tuple[SheetData, int, int, int, int, list[int], list[SummaryRowRef]]:
+) -> tuple[SheetData, int, int, int, int, list[int], list[SummaryRowRef], list[str]]:
     sheet = wb.sheet(params.sheet)
+    smap = discover_sheet(sheet)
     reg = None
     if params.region_id:
-        smap = discover_sheet(sheet)
         for cand in smap.regions:
             if cand.region_id == params.region_id or cand.region_id == f"{sheet.name}!{params.region_id}":
                 reg = cand
@@ -121,6 +127,20 @@ def _resolve_target_region(
         r2 = min(r2, sheet.max_row)
         c2 = min(c2, sheet.max_col)
 
+    if reg is None:
+        for cand in smap.regions:
+            cr1, cc1, cr2, cc2 = parse_range(cand.range)
+            if cr1 <= r1 <= cr2 and cc1 <= c1 <= cc2:
+                reg = cand
+                break
+
+    context_rows = sorted(set((reg.title_rows if reg else []) + (reg.footnote_rows if reg else [])))
+    context_texts: list[str] = []
+    for cr in context_rows:
+        for rec in sheet.iter_row(cr):
+            if isinstance(rec.value, str) and rec.value.strip():
+                context_texts.append(rec.value.strip())
+
     if params.header_rows is not None:
         for hr in params.header_rows:
             if hr < 1 or hr > sheet.max_row:
@@ -140,7 +160,7 @@ def _resolve_target_region(
     else:
         auto_summaries = []
 
-    return sheet, r1, c1, r2, c2, header_rows, auto_summaries
+    return sheet, r1, c1, r2, c2, header_rows, auto_summaries, context_texts
 
 
 @dataclass(slots=True)
@@ -206,6 +226,8 @@ def _extract_standard_table(
 ) -> tuple[
     list[_RawColumn],
     list[int],
+    list[int],
+    dict[int, list[int]],
     list[SummaryRowRef],
     list[int],
     list[int],
@@ -260,8 +282,9 @@ def _extract_standard_table(
             f"hierarchy_col={params.hierarchy_col} is outside table columns {c1}..{c2}",
         )
 
-    # Scan candidate data rows first (excluding explicit_exclude, hidden, summary).
+    # Scan candidate data rows (excluding explicit_exclude, hidden, summary) AND keep full row order for Gate #2.
     candidate_rows: list[int] = []
+    all_source_rows_in_order: list[int] = []
     excluded_summary_rows: list[SummaryRowRef] = []
     excluded_rows_used: list[int] = []
 
@@ -271,18 +294,19 @@ def _extract_standard_table(
         if r in explicit_exclude:
             excluded_rows_used.append(r)
             continue
+        if all(_cell_display_with_merge(sheet, r, c) in (None, "") for c in range(c1, c2 + 1)):
+            continue
+        all_source_rows_in_order.append(r)
         if r in excluded_hidden_set:
             continue
         if r in summary_by_row:
             excluded_summary_rows.append(summary_by_row[r])
             continue
-        # Skip completely empty rows inside the data range.
-        if all(_cell_display_with_merge(sheet, r, c) in (None, "") for c in range(c1, c2 + 1)):
-            continue
         candidate_rows.append(r)
 
     # 3. Hierarchy handling (`hierarchy_col`) — detect parent rollup rows & ancestor paths.
     hierarchy_levels: dict[int, tuple[int, Any]] = {}
+    hierarchy_summary_children: dict[int, list[int]] = {}
     max_h_level = 0
     parent_ancestors: dict[int, list[Any]] = {}
     if params.hierarchy_col is not None and candidate_rows:
@@ -295,6 +319,7 @@ def _extract_standard_table(
 
         if max_h_level > 0:
             stack: dict[int, Any] = {}
+            parent_row_stack: dict[int, int] = {}
             kept_after_hierarchy: list[int] = []
             for idx, r in enumerate(candidate_rows):
                 lvl, txt = hierarchy_levels[r]
@@ -302,16 +327,23 @@ def _extract_standard_table(
                 for deeper in list(stack):
                     if deeper > lvl:
                         del stack[deeper]
+                for deeper in list(parent_row_stack):
+                    if deeper >= lvl:
+                        del parent_row_stack[deeper]
 
-                # A row whose next candidate row is deeper is an aggregating parent node.
                 has_children = idx + 1 < len(candidate_rows) and hierarchy_levels[candidate_rows[idx + 1]][0] > lvl
                 if has_children:
+                    parent_row_stack[lvl] = r
                     if params.summary_row_strategy == "auto":
                         excluded_summary_rows.append(
                             SummaryRowRef(row=r, level="group", label=str(txt) if txt is not None else None)
                         )
+                        hierarchy_summary_children[r] = []
                     continue
 
+                for pr in parent_row_stack.values():
+                    if pr in hierarchy_summary_children:
+                        hierarchy_summary_children[pr].append(r)
                 parent_ancestors[r] = [stack.get(k) for k in range(max_h_level)]
                 kept_after_hierarchy.append(r)
             candidate_rows = kept_after_hierarchy
@@ -371,6 +403,8 @@ def _extract_standard_table(
     return (
         cols,
         candidate_rows,
+        all_source_rows_in_order,
+        hierarchy_summary_children,
         excluded_summary_rows,
         excluded_hidden_rows,
         excluded_rows_used,
@@ -561,7 +595,7 @@ def _compress_row_ranges(rows: list[int]) -> list[list[int]]:
 
 def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) -> ToolEnvelope:
     wb = ctx.workbook()
-    sheet, r1, c1, r2, c2, header_rows, auto_summaries = _resolve_target_region(wb, params)
+    sheet, r1, c1, r2, c2, header_rows, auto_summaries, context_texts = _resolve_target_region(wb, params)
     table_id = params.table_name
     source_range = range_ref(r1, c1, r2, c2)
     explicit_exclude = set(params.exclude_rows or [])
@@ -597,6 +631,8 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
 
     # 2. Extract rows & columns (standard or transposed, plus optional unpivot).
     src_cols: list[str] | None = None
+    all_source_rows_in_order: list[int] = []
+    hierarchy_summary_children: dict[int, list[int]] = {}
     if params.transpose:
         (
             cols,
@@ -613,6 +649,8 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
         (
             cols,
             src_rows,
+            all_source_rows_in_order,
+            hierarchy_summary_children,
             excluded_summary_rows,
             excluded_hidden_rows,
             excluded_rows_used,
@@ -621,34 +659,68 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
             all_header_cells,
         ) = _extract_standard_table(sheet, r1, c1, r2, c2, header_rows, auto_summaries, params)
 
+    # Snapshot pre-unpivot columns for Gate #2 horizontal-summary & vertical reconciliation.
+    pre_unpivot_cols = list(cols)
+    pre_unpivot_src_rows = list(src_rows)
+
     if params.unpivot is not None:
         cols, src_rows, src_cols = _apply_unpivot(cols, src_rows, params)
 
     row_count = len(src_rows)
 
-    # 3. Type inference + Gate #4 Date/Long-ID coercion.
+    # 3. Unit conversion (unit_map) + Type inference + Gate #4 Date/Long-ID + Tukey 5-number summary.
+    unit_map = params.unit_map or {}
     profiles: list[ColumnProfile] = []
     duckdb_columns: list[tuple[str, str]] = []
     coerced_cols: list[list[Any]] = []
-    for col in cols:
-        inferred, sql_type, coerced = infer_and_coerce_column(col.name, col.values)
-        null_count = sum(1 for v in coerced if v is None)
-        profiles.append(
-            ColumnProfile(
-                name=col.name,
-                source_column=col_letter(col.source_col) if col.source_col else None,
-                header_cells=col.header_cells,
-                inferred_type=inferred,
-                declared_unit=col.declared_unit,
-                is_summary_column=False,
-                null_count=null_count,
-                numeric_summary=None,
-            )
-        )
-        duckdb_columns.append((col.name, sql_type))
-        coerced_cols.append(coerced)
+    raw_values_per_col: list[list[Any]] = []
 
-    # 4. Evaluate Gate #1 and Gate #3 (+ Gate #4 PASS verdict).
+    def _build_profiles(target_cols: list[_RawColumn], ref_rows: list[int], check_summary_col: bool) -> tuple[list[ColumnProfile], list[tuple[str, str]], list[list[Any]], list[list[Any]]]:
+        profs: list[ColumnProfile] = []
+        ddb_cols: list[tuple[str, str]] = []
+        coerced_list: list[list[Any]] = []
+        raw_list: list[list[Any]] = []
+        for col in target_cols:
+            raw_vals = list(col.values)
+            raw_list.append(raw_vals)
+            src_letter = col_letter(col.source_col) if col.source_col else None
+            target_unit = unit_map.get(col.name) or (unit_map.get(src_letter) if src_letter else None)
+            if target_unit is not None:
+                converted_vals = [convert_unit_value(v, target_unit)[0] for v in raw_vals]
+                declared_unit = target_unit
+            else:
+                converted_vals = raw_vals
+                declared_unit = col.declared_unit
+
+            inferred, sql_type, coerced = infer_and_coerce_column(col.name, converted_vals)
+            null_count = sum(1 for v in coerced if v is None)
+            tukey = compute_tukey_summary(coerced) if inferred in ("integer", "float") else None
+            is_sum_col = (
+                is_horizontal_summary_column(sheet, col.name, col.raw_name, col.source_col, ref_rows)
+                if check_summary_col
+                else False
+            )
+            profs.append(
+                ColumnProfile(
+                    name=col.name,
+                    source_column=src_letter,
+                    header_cells=col.header_cells,
+                    inferred_type=inferred,
+                    declared_unit=declared_unit,
+                    is_summary_column=is_sum_col,
+                    null_count=null_count,
+                    numeric_summary=tukey,
+                )
+            )
+            ddb_cols.append((col.name, sql_type))
+            coerced_list.append(coerced)
+        return profs, ddb_cols, coerced_list, raw_list
+
+    profiles, duckdb_columns, coerced_cols, raw_values_per_col = _build_profiles(
+        cols, src_rows, check_summary_col=(not params.transpose and params.unpivot is None)
+    )
+
+    # 4. Evaluate Gates #1, #2, #3, #4 (PASS), #5 + Table-level Analytical Traps.
     g1_items, g1_verdicts = evaluate_gate_1(
         sheet,
         table_id,
@@ -657,6 +729,34 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
         row_count=row_count,
         header_cells=all_header_cells,
     )
+
+    if not params.transpose:
+        if params.unpivot is not None:
+            g2_profiles, _, _, _ = _build_profiles(pre_unpivot_cols, pre_unpivot_src_rows, check_summary_col=True)
+            g2_cols = pre_unpivot_cols
+        else:
+            g2_profiles = profiles
+            g2_cols = cols
+        verification_basis, rec_checks, g2_items, g2_verdicts = evaluate_gate_2(
+            sheet,
+            table_id,
+            excluded_summary_rows=excluded_summary_rows,
+            all_source_rows_in_order=all_source_rows_in_order,
+            visible_detail_rows_set=set(pre_unpivot_src_rows),
+            hierarchy_summary_children=hierarchy_summary_children,
+            profiles=g2_profiles,
+            raw_headers=[c.raw_name for c in g2_cols],
+            source_cols=[c.source_col for c in g2_cols],
+            unit_map=params.unit_map,
+        )
+    else:
+        verification_basis = "no_source_checksum"
+        rec_checks = []
+        g2_items = []
+        g2_verdicts = [
+            GateVerdict(gate_id="G2_SUMMARY_RECONCILIATION", verdict="PASS", message="Transposed region (no_source_checksum)")
+        ]
+
     hidden_in_region = sorted(
         r for r in range((max(header_rows) + 1) if header_rows else r1, r2 + 1) if sheet.is_row_hidden(r)
     )
@@ -675,15 +775,33 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
         message="No formula errors or uncached formulas in region; dates and long IDs protected",
     )
 
-    all_items = [*g1_items, *g3_items]
-    all_verdicts = [*g1_verdicts, *g3_verdicts, g4_pass]
-
-    # 5. Resolve Gate Overrides for any SOFT_BLOCK / CLARIFY gates.
-    all_items, all_verdicts, applied_overrides, remaining_blocks = apply_gate_overrides(
-        table_id, all_items, all_verdicts, params.override_gates
+    banner_unit = extract_banner_unit(context_texts)
+    g5_items, g5_verdicts = evaluate_gate_5(
+        sheet,
+        table_id,
+        source_cols=[c.source_col for c in cols],
+        raw_columns_values=raw_values_per_col,
+        coerced_profiles=profiles,
+        unit_map=params.unit_map,
+        banner_unit=banner_unit,
+        src_rows=src_rows,
     )
 
-    verification_basis: VerificationBasis = "no_source_checksum"
+    col_samples = [
+        ColumnSample(profile=profiles[i], values=coerced_cols[i], raw_header=cols[i].raw_name)
+        for i in range(len(cols))
+    ]
+    table_traps = scan_table_traps(table_id, col_samples, context_texts=context_texts)
+
+    all_gate_items = [*g1_items, *g2_items, *g3_items, *g5_items]
+    all_verdicts = [*g1_verdicts, *g2_verdicts, *g3_verdicts, g4_pass, *g5_verdicts]
+
+    # 5. Resolve Gate Overrides for any SOFT_BLOCK / CLARIFY gates.
+    all_gate_items, all_verdicts, applied_overrides, remaining_blocks = apply_gate_overrides(
+        table_id, all_gate_items, all_verdicts, params.override_gates
+    )
+    all_items = [*all_gate_items, *table_traps]
+
     blocked = bool(remaining_blocks)
     status_label = "soft_blocked" if blocked else ("overridden" if applied_overrides else "query_ready")
     query_ready = not blocked
@@ -723,7 +841,7 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
             excluded_hidden_rows=excluded_hidden_rows,
             excluded_rows=excluded_rows_used,
             gate_verdicts=[v.model_dump(mode="json") for v in all_verdicts],
-            table_traps=[],
+            table_traps=[t.model_dump(mode="json") for t in table_traps],
             gate_overrides=[o.model_dump(mode="json") for o in applied_overrides],
         )
     )
@@ -741,9 +859,9 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
         excluded_hidden_rows=excluded_hidden_rows,
         excluded_rows=excluded_rows_used,
         verification_basis=verification_basis,
-        reconciliation_checks=[],
+        reconciliation_checks=rec_checks,
         gate_verdicts=all_verdicts,
-        table_traps=[],
+        table_traps=table_traps,
         gate_overrides=applied_overrides,
     )
 
@@ -757,12 +875,12 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
             next_actions=[
                 NextAction(
                     tool="peek_region",
-                    reason="Inspect headers/rows to supply explicit header_rows or data_range",
+                    reason="Inspect headers/rows/units/summaries to fix parameters or verify source evidence",
                     suggested_params={"sheet": sheet.name, "range": source_range},
                 ),
                 NextAction(
                     tool="normalize_region",
-                    reason="Retry with corrected header_rows/data_range or reasoned override_gates",
+                    reason="Retry with corrected unit_map/header_rows/data_range or reasoned override_gates",
                     suggested_params={"sheet": sheet.name, "data_range": source_range, "table_name": params.table_name},
                 ),
             ],
