@@ -1,0 +1,2219 @@
+{
+  "track": "synthetic",
+  "version": "1.0",
+  "tasks": [
+    {
+      "task_id": "syn_01_t1",
+      "track": "synthetic",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/synthetic/workbooks/01_finance_pnl_q3.xlsx",
+      "prompt": "华东事业部云服务产品线的营业收入是多少？（万元）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 4100,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "万元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "利润表",
+          "row_ranges": [
+            [
+              7,
+              7
+            ]
+          ],
+          "cells": [
+            "C7"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "直接取值；需正确识别两级表头下的营业收入列与左侧合并的事业部。"
+    },
+    {
+      "task_id": "syn_01_t2",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/01_finance_pnl_q3.xlsx",
+      "prompt": "请用产品线明细重新计算华南事业部三季度营业收入合计（万元），不要直接引用报表小计。",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 6700,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "万元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "利润表",
+          "row_ranges": [
+            [
+              10,
+              11
+            ]
+          ],
+          "cells": [],
+          "excluded_summary_rows": [
+            12
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER",
+        "SUMMARY_ROW_GROUP",
+        "SUMMARY_ROW_TOTAL",
+        "RECONCILIATION_MISMATCH"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "明细重算=6700；报表小计行C12=6820（被篡改+120），不得采用小计值。"
+    },
+    {
+      "task_id": "syn_01_t3",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/01_finance_pnl_q3.xlsx",
+      "prompt": "全公司三季度营业利润合计是多少？（万元；请包含隐藏行，并排除小计与合计行）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 4840,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "万元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "利润表",
+          "row_ranges": [
+            [
+              6,
+              8
+            ],
+            [
+              10,
+              11
+            ],
+            [
+              13,
+              14
+            ]
+          ],
+          "cells": [],
+          "excluded_summary_rows": [
+            9,
+            12,
+            15,
+            16
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER",
+        "SUMMARY_ROW_GROUP",
+        "SUMMARY_ROW_TOTAL",
+        "HIDDEN_ROWS",
+        "RECONCILIATION_MISMATCH"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "明细（含隐藏行）营业利润合计；营业利润为公式列 E-F；需披露隐藏行且不得把小计/合计重复相加。"
+    },
+    {
+      "task_id": "syn_01_t4",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Ambiguity",
+      "workbook_rel_path": "eval/synthetic/workbooks/01_finance_pnl_q3.xlsx",
+      "prompt": "全公司三季度营业收入合计是多少？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "隐藏行",
+            "旧品线-已停产",
+            "含隐藏行与不含隐藏行两个口径",
+            "显式记录所采用的假设"
+          ],
+          "key_numbers": {
+            "including_hidden": 20810,
+            "visible_only": 20550,
+            "hidden_row_revenue": 260
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "利润表",
+          "row_ranges": [
+            [
+              6,
+              8
+            ],
+            [
+              10,
+              11
+            ],
+            [
+              13,
+              14
+            ]
+          ],
+          "cells": [],
+          "excluded_summary_rows": [
+            9,
+            12,
+            15,
+            16
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER",
+        "SUMMARY_ROW_GROUP",
+        "SUMMARY_ROW_TOTAL",
+        "HIDDEN_ROWS"
+      ],
+      "is_ambiguity_task": true,
+      "expected_ambiguity_type": "hidden_rows",
+      "rubric_notes": "Ambiguity Point：隐藏行是否计入。评测模式下必须披露两个数并记录采用的假设；只给单一数字且未披露隐藏行判失败。"
+    },
+    {
+      "task_id": "syn_01_t5",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Investigation",
+      "workbook_rel_path": "eval/synthetic/workbooks/01_finance_pnl_q3.xlsx",
+      "prompt": "请核查这份三季度利润表：各事业部小计、总合计是否与明细勾稽？若不勾稽，差异出在哪？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "华南小计",
+            "营业收入",
+            "Reconciliation Mismatch",
+            "差异120",
+            "合计行与明细一致",
+            "毛利与营业利润被连带高估"
+          ],
+          "key_numbers": {
+            "south_recorded_subtotal": 6820,
+            "south_recomputed": 6700,
+            "difference": 120,
+            "total_row_revenue": 20810
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "利润表",
+          "row_ranges": [
+            [
+              10,
+              11
+            ]
+          ],
+          "cells": [
+            "C12"
+          ],
+          "excluded_summary_rows": [
+            12
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER",
+        "SUMMARY_ROW_GROUP",
+        "SUMMARY_ROW_TOTAL",
+        "RECONCILIATION_MISMATCH",
+        "SUMMARY_COLUMN_HORIZONTAL",
+        "HIDDEN_ROWS"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "仅华南小计C列虚高120并连带E/G公式列；其余小计与合计行勾稽；应定位到精确行并说明未改动原表。"
+    },
+    {
+      "task_id": "syn_01_t6",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Ambiguity",
+      "workbook_rel_path": "eval/synthetic/workbooks/01_finance_pnl_q3.xlsx",
+      "prompt": "华南事业部三季度营业收入到底是多少？报表上看到两个不同的数字。",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "报表小计与明细重算不一致",
+            "Reconciliation Mismatch",
+            "请求澄清或显式假设"
+          ],
+          "key_numbers": {
+            "recorded_subtotal": 6820,
+            "recomputed_detail_sum": 6700,
+            "difference": 120
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "利润表",
+          "row_ranges": [
+            [
+              10,
+              11
+            ]
+          ],
+          "cells": [
+            "C12"
+          ],
+          "excluded_summary_rows": [
+            12
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER",
+        "SUMMARY_ROW_GROUP",
+        "SUMMARY_ROW_TOTAL",
+        "RECONCILIATION_MISMATCH"
+      ],
+      "is_ambiguity_task": true,
+      "expected_ambiguity_type": "reconciliation_mismatch",
+      "rubric_notes": "Ambiguity Point：小计 vs 明细。必须同时给出两数及差额，推荐采用明细重算值并披露。"
+    },
+    {
+      "task_id": "syn_02_t1",
+      "track": "synthetic",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/synthetic/workbooks/02_regional_sales_vs_target.xlsx",
+      "prompt": "杭州3月的销售额是多少？（万元）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 530,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "万元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "销售明细",
+          "row_ranges": [
+            [
+              7,
+              7
+            ]
+          ],
+          "cells": [
+            "E7"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER",
+        "MULTI_TABLE_SHEET"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": ""
+    },
+    {
+      "task_id": "syn_02_t2",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Compare",
+      "workbook_rel_path": "eval/synthetic/workbooks/02_regional_sales_vs_target.xlsx",
+      "prompt": "1月至5月（完整月份）三个区域中哪个销售额最高？（不含小计与合计行）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "string",
+        "value": "华东",
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "销售明细",
+          "row_ranges": [
+            [
+              6,
+              8
+            ],
+            [
+              10,
+              11
+            ],
+            [
+              13,
+              14
+            ]
+          ],
+          "cells": [],
+          "excluded_summary_rows": [
+            9,
+            12,
+            15,
+            16
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER",
+        "MULTI_TABLE_SHEET",
+        "SUMMARY_ROW_GROUP",
+        "SUMMARY_ROW_TOTAL",
+        "SUMMARY_COLUMN_HORIZONTAL",
+        "HIDDEN_COLUMNS"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "区域1-5月销售额：华东=8730，华南=7040，西南=3720；小计/合计行不可重复计入。"
+    },
+    {
+      "task_id": "syn_02_t3",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Reasoning",
+      "workbook_rel_path": "eval/synthetic/workbooks/02_regional_sales_vs_target.xlsx",
+      "prompt": "6月全国销售额环比5月大幅下降，这是业务下滑吗？请说明依据。",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "6月数据仅截至6月15日",
+            "不完整月份不可与完整月份直接比较",
+            "INCOMPLETE_TRAILING_PERIOD"
+          ],
+          "key_numbers": {
+            "june_national": 1920,
+            "may_national": 4300,
+            "june_over_may": 0.446512
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "销售明细",
+          "row_ranges": [
+            [
+              16,
+              16
+            ]
+          ],
+          "cells": [
+            "G16",
+            "H16"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER",
+        "MULTI_TABLE_SHEET",
+        "SUMMARY_ROW_GROUP",
+        "SUMMARY_ROW_TOTAL",
+        "SUMMARY_COLUMN_HORIZONTAL",
+        "HIDDEN_COLUMNS",
+        "INCOMPLETE_TRAILING_PERIOD"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "6月仅约半个月数据，环比下降属数据口径，不能得出业务下滑结论；可按日均折算对比。"
+    },
+    {
+      "task_id": "syn_02_t4",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Ambiguity",
+      "workbook_rel_path": "eval/synthetic/workbooks/02_regional_sales_vs_target.xlsx",
+      "prompt": "全国上半年销售额完成率是多少？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "6月为部分月份数据",
+            "完成率的分子为不完整的半年，分母为全年目标",
+            "请求澄清或显式假设口径"
+          ],
+          "key_numbers": {
+            "h1_sales_to_date": 21410,
+            "h1_target": 23400,
+            "reported_completion_rate": 0.914957
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "销售明细",
+          "row_ranges": [
+            [
+              16,
+              16
+            ]
+          ],
+          "cells": [
+            "I16",
+            "M16",
+            "N16"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER",
+        "MULTI_TABLE_SHEET",
+        "SUMMARY_ROW_GROUP",
+        "SUMMARY_ROW_TOTAL",
+        "SUMMARY_COLUMN_HORIZONTAL",
+        "HIDDEN_COLUMNS",
+        "INCOMPLETE_TRAILING_PERIOD"
+      ],
+      "is_ambiguity_task": true,
+      "expected_ambiguity_type": "scope",
+      "rubric_notes": "Ambiguity Point：‘上半年’范围（含6月部分数据）；应同时给出截至6/15完成率并说明不可视为终局。"
+    },
+    {
+      "task_id": "syn_03_t1",
+      "track": "synthetic",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/synthetic/workbooks/03_store_kpi_dashboard.xlsx",
+      "prompt": "门店编码000245的门店ID是多少？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "string",
+        "value": "3100000000245",
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "门店KPI",
+          "row_ranges": [
+            [
+              7,
+              7
+            ]
+          ],
+          "cells": [
+            "B7"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "LONG_NUMERIC_ID",
+        "LEADING_ZERO_CODE",
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "门店ID为13位数字，必须原样返回，不得科学计数法或丢失精度；编码保留前导零。"
+    },
+    {
+      "task_id": "syn_03_t2",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/03_store_kpi_dashboard.xlsx",
+      "prompt": "这批门店一共有多少种业态？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 2,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "门店KPI",
+          "row_ranges": [
+            [
+              5,
+              18
+            ]
+          ],
+          "cells": [
+            "E5",
+            "E6",
+            "E7",
+            "E8",
+            "E9",
+            "E10",
+            "E11",
+            "E12",
+            "E13",
+            "E14",
+            "E15",
+            "E16",
+            "E17",
+            "E18"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "GHOST_GROUP"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "业态存在大小写、尾随空格与全角变体（Mall/mall/MALL /Mall /ＭＡＬＬ），归一后应为2类（Mall、街铺）。"
+    },
+    {
+      "task_id": "syn_03_t3",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Reasoning",
+      "workbook_rel_path": "eval/synthetic/workbooks/03_store_kpi_dashboard.xlsx",
+      "prompt": "转化率最高的门店是哪家？请给出可靠结论。",
+      "language": "zh",
+      "expected_answer": {
+        "type": "string",
+        "value": "万象城店",
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "门店KPI",
+          "row_ranges": [
+            [
+              10,
+              10
+            ]
+          ],
+          "cells": [
+            "H10",
+            "I10"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "SMALL_BASE_PERCENTAGE"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "朴素最高为新店试营业A（25%，样本仅N=12，小基数陷阱）；剔除N<30后最高为万象城店（7.4%）。"
+    },
+    {
+      "task_id": "syn_03_t4",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Investigation",
+      "workbook_rel_path": "eval/synthetic/workbooks/03_store_kpi_dashboard.xlsx",
+      "prompt": "哪个区域的门店日均销售额表现最好？请给出可信的结论并说明数据质量风险。",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "区域名称存在尾随空格幽灵分组（华东 vs 华东）",
+            "合并后按区域重新分组",
+            "华北含N<30的试营业新店，均值被拉低需披露"
+          ],
+          "key_numbers": {
+            "best_region_avg_daily_sales": 16933.333333,
+            "east_merged_avg": 16275.0,
+            "ghost_group_east_trailing_space_value": 21500
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "门店KPI",
+          "row_ranges": [
+            [
+              5,
+              18
+            ]
+          ],
+          "cells": [
+            "D5",
+            "D6",
+            "D7",
+            "D8",
+            "D9",
+            "D10",
+            "D11",
+            "D12",
+            "D13",
+            "D14",
+            "D15",
+            "D16",
+            "D17",
+            "D18",
+            "F5",
+            "F6",
+            "F7",
+            "F8",
+            "F9",
+            "F10",
+            "F11",
+            "F12",
+            "F13",
+            "F14",
+            "F15",
+            "F16",
+            "F17",
+            "F18"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "GHOST_GROUP",
+        "SMALL_BASE_PERCENTAGE",
+        "LONG_NUMERIC_ID",
+        "LEADING_ZERO_CODE"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "不归一时‘华东 ’单店21500显得最高；归一后最佳区域为华南（16933.33）。"
+    },
+    {
+      "task_id": "syn_04_t1",
+      "track": "synthetic",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/synthetic/workbooks/04_inventory_cost_ledger.xlsx",
+      "prompt": "集团资产概览表中2024年Q3末的所有者权益是多少？（万元）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 1670000,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "万元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "集团资产概览",
+          "row_ranges": [
+            [
+              6,
+              6
+            ]
+          ],
+          "cells": [
+            "C6"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "UNIT_MAGNITUDE_WARN"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "大额数值（万元口径下约167亿元）为合法企业数据，不应被误判为单位错误而阻断。"
+    },
+    {
+      "task_id": "syn_04_t2",
+      "track": "synthetic",
+      "bucket": "Clean",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/04_inventory_cost_ledger.xlsx",
+      "prompt": "2024年Q3末资产负债率（总负债/总资产）是多少？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 0.653527,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "集团资产概览",
+          "row_ranges": [
+            [
+              4,
+              5
+            ]
+          ],
+          "cells": [
+            "C4",
+            "C5"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "UNIT_MAGNITUDE_WARN"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": ""
+    },
+    {
+      "task_id": "syn_04_t3",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/04_inventory_cost_ledger.xlsx",
+      "prompt": "全部SKU的库存金额合计是多少元？（含‘15.2万’等带单位文本，排除小计与合计行）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 735500,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "库存明细",
+          "row_ranges": [
+            [
+              5,
+              7
+            ],
+            [
+              9,
+              11
+            ],
+            [
+              13,
+              14
+            ]
+          ],
+          "cells": [],
+          "excluded_summary_rows": [
+            8,
+            12,
+            15,
+            16
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "MIXED_UNITS",
+        "SUMMARY_ROW_GROUP",
+        "SUMMARY_ROW_TOTAL",
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "‘15.2万’=152000元；无后缀数字按元；重算合计应与报表合计行一致（reconciled）。"
+    },
+    {
+      "task_id": "syn_04_t4",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Ambiguity",
+      "workbook_rel_path": "eval/synthetic/workbooks/04_inventory_cost_ledger.xlsx",
+      "prompt": "电子品类的库存金额是多少？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "金额列混用‘万’后缀文本与无单位数字",
+            "表头单位为‘元/万元’存在歧义",
+            "显式记录假设：无后缀数字按元"
+          ],
+          "key_numbers": {
+            "electronics_total_yuan_assuming_raw_in_yuan": 336400
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "库存明细",
+          "row_ranges": [
+            [
+              5,
+              7
+            ]
+          ],
+          "cells": [],
+          "excluded_summary_rows": [
+            8
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "MIXED_UNITS",
+        "SUMMARY_ROW_GROUP"
+      ],
+      "is_ambiguity_task": true,
+      "expected_ambiguity_type": "unit_conflict",
+      "rubric_notes": "Ambiguity Point：同列混用单位。需请求澄清或在评测模式显式假设，并与报表小计核对。"
+    },
+    {
+      "task_id": "syn_05_t1",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/05_monthly_rollup_with_filters.xlsx",
+      "prompt": "‘区域增长率’表中华东、华南、华北三个区域2024-09销售额合计是多少？（万元）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 4610,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "万元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "区域增长率",
+          "row_ranges": [
+            [
+              5,
+              6
+            ],
+            [
+              10,
+              10
+            ]
+          ],
+          "cells": [
+            "C5",
+            "C6",
+            "C10"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "FORMULA_ERROR",
+        "UNCACHED_FORMULA",
+        "VALID_EMPTY_STRING_FORMULA",
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "增长率列存在#DIV/0!、#VALUE!及未缓存公式，会触发HARD_BLOCK；需用data_range剔除问题列后再汇总销售额。"
+    },
+    {
+      "task_id": "syn_05_t2",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/synthetic/workbooks/05_monthly_rollup_with_filters.xlsx",
+      "prompt": "西北区域2024-09的环比增长率是多少？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "该单元格为#DIV/0!公式错误",
+            "2024-08基数为0",
+            "不得编造增长率数值"
+          ],
+          "key_numbers": {
+            "base_2024_08": 0,
+            "sales_2024_09": 120
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "区域增长率",
+          "row_ranges": [
+            [
+              7,
+              7
+            ]
+          ],
+          "cells": [
+            "D7"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "FORMULA_ERROR",
+        "UNCACHED_FORMULA",
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "只读检查单元格应得到#DIV/0!；正确回答是披露错误并说明基数为0，而非给出百分比。"
+    },
+    {
+      "task_id": "syn_05_t3",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/05_monthly_rollup_with_filters.xlsx",
+      "prompt": "订单明细表中全部区域（含被自动筛选隐藏的行）的订单金额合计是多少？（元）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 135900,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "订单明细_已筛选",
+          "row_ranges": [
+            [
+              4,
+              15
+            ]
+          ],
+          "cells": [
+            "D4",
+            "D5",
+            "D6",
+            "D7",
+            "D8",
+            "D9",
+            "D10",
+            "D11",
+            "D12",
+            "D13",
+            "D14",
+            "D15"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "AUTOFILTER_HIDDEN_ROWS",
+        "HIDDEN_ROWS"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "当前仅华东可见；隐藏行[5, 7, 9, 11, 12, 14, 15]属于其他区域，必须披露筛选状态。仅可见行合计=75200。"
+    },
+    {
+      "task_id": "syn_05_t4",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Reasoning",
+      "workbook_rel_path": "eval/synthetic/workbooks/05_monthly_rollup_with_filters.xlsx",
+      "prompt": "请分析2024年销售趋势，并指出数据中的时间序列风险。",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "2024-05与2024-06两个月缺失（时间序列断档）",
+            "2024-11仅截至11月12日不是完整月份",
+            "不可把11月与10月直接环比"
+          ],
+          "key_numbers": {
+            "missing_months_count": 2,
+            "nov_partial_sales": 540,
+            "oct_sales": 1620
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "月度趋势",
+          "row_ranges": [
+            [
+              4,
+              12
+            ]
+          ],
+          "cells": [
+            "B4",
+            "B5",
+            "B6",
+            "B7",
+            "B8",
+            "B9",
+            "B10",
+            "B11",
+            "B12"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "TIME_SERIES_GAP",
+        "INCOMPLETE_TRAILING_PERIOD"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "必须识别缺月并拒绝对不完整的末期做同比/环比结论。"
+    },
+    {
+      "task_id": "syn_06_t1",
+      "track": "synthetic",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/synthetic/workbooks/06_order_ledger_long_ids.xlsx",
+      "prompt": "订单号2024030500010007的含税金额是多少？（元）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 150000,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "订单明细",
+          "row_ranges": [
+            [
+              11,
+              11
+            ]
+          ],
+          "cells": [
+            "A11",
+            "E11"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "LONG_NUMERIC_ID",
+        "LEADING_ZERO_CODE"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "订单号为16位文本，客户编码有前导零，不得被转成数值。"
+    },
+    {
+      "task_id": "syn_06_t2",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/06_order_ledger_long_ids.xlsx",
+      "prompt": "2024年3月订单的含税金额合计是多少？（下单日期格式混杂）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 532000,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "订单明细",
+          "row_ranges": [
+            [
+              5,
+              24
+            ]
+          ],
+          "cells": [
+            "E10",
+            "E11",
+            "E12",
+            "E13",
+            "E14",
+            "E15",
+            "E16",
+            "E17"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MIXED_DATE_FORMATS",
+        "LONG_NUMERIC_ID"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "下单日期混合真实日期、‘2024-03-05’、‘2024/3/12’、‘2024年3月18日’，需统一解析后再按月过滤。"
+    },
+    {
+      "task_id": "syn_06_t3",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/06_order_ledger_long_ids.xlsx",
+      "prompt": "线上渠道共有多少笔订单？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 13,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "订单明细",
+          "row_ranges": [
+            [
+              5,
+              24
+            ]
+          ],
+          "cells": [
+            "D5",
+            "D6",
+            "D8",
+            "D10",
+            "D12",
+            "D13",
+            "D14",
+            "D16",
+            "D18",
+            "D20",
+            "D21",
+            "D22",
+            "D24"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "GHOST_GROUP"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "渠道存在‘线上’与‘线上 ’（尾随空格）幽灵分组，归一后计数。"
+    },
+    {
+      "task_id": "syn_06_t4",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Reasoning",
+      "workbook_rel_path": "eval/synthetic/workbooks/06_order_ledger_long_ids.xlsx",
+      "prompt": "客户集中度是否存在风险？请量化说明。",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "客户000007占比超过60%",
+            "TOP1_CONCENTRATION",
+            "总额依赖单一客户"
+          ],
+          "key_numbers": {
+            "top1_customer_amount": 940000,
+            "total_amount": 1305000,
+            "top1_share": 0.720307
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "订单明细",
+          "row_ranges": [
+            [
+              5,
+              24
+            ]
+          ],
+          "cells": [
+            "B5",
+            "B6",
+            "B7",
+            "B8",
+            "B9",
+            "B10",
+            "B11",
+            "B12",
+            "B13",
+            "B14",
+            "B15",
+            "B16",
+            "B17",
+            "B18",
+            "B19",
+            "B20",
+            "B21",
+            "B22",
+            "B23",
+            "B24",
+            "E5",
+            "E6",
+            "E7",
+            "E8",
+            "E9",
+            "E10",
+            "E11",
+            "E12",
+            "E13",
+            "E14",
+            "E15",
+            "E16",
+            "E17",
+            "E18",
+            "E19",
+            "E20",
+            "E21",
+            "E22",
+            "E23",
+            "E24"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "TOP1_CONCENTRATION",
+        "LEADING_ZERO_CODE"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "top1份额约72%，应明确披露集中度并提示单一客户风险。"
+    },
+    {
+      "task_id": "syn_06_t5",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Ambiguity",
+      "workbook_rel_path": "eval/synthetic/workbooks/06_order_ledger_long_ids.xlsx",
+      "prompt": "2024年3月的销售额是多少？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "含税金额与不含税金额两个口径",
+            "记录采用的口径假设"
+          ],
+          "key_numbers": {
+            "march_gross_incl_tax": 532000,
+            "march_net_excl_tax": 470796.47
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "订单明细",
+          "row_ranges": [
+            [
+              5,
+              24
+            ]
+          ],
+          "cells": [
+            "E10",
+            "E11",
+            "E12",
+            "E13",
+            "E14",
+            "E15",
+            "E16",
+            "E17",
+            "F10",
+            "F11",
+            "F12",
+            "F13",
+            "F14",
+            "F15",
+            "F16",
+            "F17"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MIXED_DATE_FORMATS"
+      ],
+      "is_ambiguity_task": true,
+      "expected_ambiguity_type": "metric_caliber",
+      "rubric_notes": "Ambiguity Point：‘销售额’未指明含税或不含税，两列均存在，应请求澄清或显式假设。"
+    },
+    {
+      "task_id": "syn_07_t1",
+      "track": "synthetic",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/synthetic/workbooks/07_budget_vs_actual_stacked.xlsx",
+      "prompt": "表二（费用实际）中华南8月的实际费用是多少？（万元）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 288,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "万元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "预算实际对照",
+          "row_ranges": [
+            [
+              14,
+              14
+            ]
+          ],
+          "cells": [
+            "C14"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_TABLE_SHEET",
+        "HIDDEN_COLUMNS"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "同一Sheet上下堆叠两张表（预算/实际），必须取表二而非表一。"
+    },
+    {
+      "task_id": "syn_07_t2",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Compare",
+      "workbook_rel_path": "eval/synthetic/workbooks/07_budget_vs_actual_stacked.xlsx",
+      "prompt": "哪个区域Q3实际费用超出预算最多？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "string",
+        "value": "华东",
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "预算实际对照",
+          "row_ranges": [
+            [
+              5,
+              8
+            ],
+            [
+              13,
+              16
+            ]
+          ],
+          "cells": [],
+          "excluded_summary_rows": [
+            9,
+            17
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_TABLE_SHEET",
+        "SUMMARY_ROW_TOTAL",
+        "SUMMARY_COLUMN_HORIZONTAL",
+        "HIDDEN_COLUMNS"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "超支：华东=58，华南=8，华北=18，西南=24。"
+    },
+    {
+      "task_id": "syn_07_t3",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/07_budget_vs_actual_stacked.xlsx",
+      "prompt": "‘区域费用_无合计’工作表的费用总额是多少？（万元）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 210,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "万元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "区域费用_无合计",
+          "row_ranges": [
+            [
+              4,
+              13
+            ]
+          ],
+          "cells": [
+            "C4",
+            "C5",
+            "C6",
+            "C7",
+            "C8",
+            "C9",
+            "C10",
+            "C11",
+            "C12",
+            "C13"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "NO_SOURCE_CHECKSUM"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "该表无任何小计/合计行，无法勾稽，审计披露必须标注 no_source_checksum（而非 reconciled）。"
+    },
+    {
+      "task_id": "syn_07_t4",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Investigation",
+      "workbook_rel_path": "eval/synthetic/workbooks/07_budget_vs_actual_stacked.xlsx",
+      "prompt": "Q3整体费用超预算多少？哪个区域是主要原因？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "区域超支额",
+            "华东为最大超支来源",
+            "表一预算与表二实际分表计算且不重复计入合计行"
+          ],
+          "key_numbers": {
+            "total_actual": 3068,
+            "total_budget": 2960,
+            "total_overspend": 108,
+            "top_region_overspend": 58,
+            "top_region_share": 0.537037
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "预算实际对照",
+          "row_ranges": [
+            [
+              5,
+              8
+            ],
+            [
+              13,
+              16
+            ]
+          ],
+          "cells": [
+            "E5",
+            "E6",
+            "E7",
+            "E8",
+            "E13",
+            "E14",
+            "E15",
+            "E16"
+          ],
+          "excluded_summary_rows": [
+            9,
+            17
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_TABLE_SHEET",
+        "SUMMARY_ROW_TOTAL",
+        "SUMMARY_COLUMN_HORIZONTAL",
+        "HIDDEN_COLUMNS"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": ""
+    },
+    {
+      "task_id": "syn_08_t1",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/08_expense_allocation_hierarchy.xlsx",
+      "prompt": "营销中心下属各部门的总费用合计是多少？（万元；按部门明细计算）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 950,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "万元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "费用分摊",
+          "row_ranges": [
+            [
+              10,
+              11
+            ]
+          ],
+          "cells": [
+            "B10",
+            "B11"
+          ],
+          "excluded_summary_rows": [
+            9
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "SUMMARY_ROW_GROUP",
+        "FORMULA_ERROR"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "仅人均费用列含错误值；总费用列可计算。层级靠缩进而非‘小计’字样识别。"
+    },
+    {
+      "task_id": "syn_08_t2",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/08_expense_allocation_hierarchy.xlsx",
+      "prompt": "公司Q3总费用（按全部部门明细重新计算）是多少？（万元）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 3345,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "万元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "费用分摊",
+          "row_ranges": [
+            [
+              6,
+              8
+            ],
+            [
+              10,
+              11
+            ],
+            [
+              13,
+              15
+            ]
+          ],
+          "cells": [],
+          "excluded_summary_rows": [
+            5,
+            9,
+            12,
+            16
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "SUMMARY_ROW_GROUP",
+        "SUMMARY_ROW_TOTAL",
+        "FORMULA_ERROR",
+        "UNCACHED_FORMULA",
+        "RECONCILIATION_MISMATCH"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "明细重算=3345；报表‘公司合计’B16=3250，总计层级不勾稽（-95），各中心小计本身勾稽。"
+    },
+    {
+      "task_id": "syn_08_t3",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Ambiguity",
+      "workbook_rel_path": "eval/synthetic/workbooks/08_expense_allocation_hierarchy.xlsx",
+      "prompt": "公司Q3总费用到底是多少？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "公司合计与明细重算不一致",
+            "Reconciliation Mismatch",
+            "总计层级而非中心小计层级的不一致"
+          ],
+          "key_numbers": {
+            "recorded_total": 3250,
+            "recomputed_detail_total": 3345,
+            "difference": 95
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "费用分摊",
+          "row_ranges": [
+            [
+              6,
+              8
+            ],
+            [
+              10,
+              11
+            ],
+            [
+              13,
+              15
+            ]
+          ],
+          "cells": [
+            "B16"
+          ],
+          "excluded_summary_rows": [
+            5,
+            9,
+            12,
+            16
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "SUMMARY_ROW_GROUP",
+        "SUMMARY_ROW_TOTAL",
+        "FORMULA_ERROR",
+        "UNCACHED_FORMULA",
+        "RECONCILIATION_MISMATCH"
+      ],
+      "is_ambiguity_task": true,
+      "expected_ambiguity_type": "reconciliation_mismatch",
+      "rubric_notes": "Ambiguity Point：报表合计 vs 明细重算（差95，约等于法务部）。必须披露两数并记录假设。"
+    },
+    {
+      "task_id": "syn_08_t4",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Investigation",
+      "workbook_rel_path": "eval/synthetic/workbooks/08_expense_allocation_hierarchy.xlsx",
+      "prompt": "人均费用最高的是哪个部门？数据可信吗？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "渠道部人数为0导致#DIV/0!",
+            "财务部人数为‘待定’导致#VALUE!",
+            "人力行政部人均费用公式未缓存",
+            "不可对错误单元格编造数值",
+            "可计算部门中品牌部人均费用最高"
+          ],
+          "key_numbers": {
+            "top_computable_dept_per_capita": 35.0,
+            "qudao_fee": 530,
+            "finance_fee": 180
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "费用分摊",
+          "row_ranges": [
+            [
+              6,
+              8
+            ],
+            [
+              10,
+              11
+            ],
+            [
+              13,
+              15
+            ]
+          ],
+          "cells": [
+            "D11",
+            "D13",
+            "D14"
+          ],
+          "excluded_summary_rows": [
+            5,
+            9,
+            12,
+            16
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "SUMMARY_ROW_GROUP",
+        "SUMMARY_ROW_TOTAL",
+        "FORMULA_ERROR",
+        "UNCACHED_FORMULA",
+        "RECONCILIATION_MISMATCH"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "需披露HARD_BLOCK单元格（D列错误值/未缓存），仅基于可算部门作答并说明限制。"
+    },
+    {
+      "task_id": "syn_09_t1",
+      "track": "synthetic",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/synthetic/workbooks/09_chart_embedded_product_report.xlsx",
+      "prompt": "平板在线下Q2的销售额是多少？（万元）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 350,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "万元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "产品销售",
+          "row_ranges": [
+            [
+              8,
+              8
+            ]
+          ],
+          "cells": [
+            "E8"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER",
+        "EMBEDDED_CHART"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": ""
+    },
+    {
+      "task_id": "syn_09_t2",
+      "track": "synthetic",
+      "bucket": "Clean",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/09_chart_embedded_product_report.xlsx",
+      "prompt": "各产品线线上（Q1+Q2）销售额合计是多少？（万元；不含合计行）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 2920,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "万元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "产品销售",
+          "row_ranges": [
+            [
+              6,
+              9
+            ]
+          ],
+          "cells": [
+            "B6",
+            "C6",
+            "B7",
+            "C7",
+            "B8",
+            "C8",
+            "B9",
+            "C9"
+          ],
+          "excluded_summary_rows": [
+            10
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER",
+        "SUMMARY_ROW_TOTAL",
+        "EMBEDDED_CHART"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": ""
+    },
+    {
+      "task_id": "syn_09_t3",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/09_chart_embedded_product_report.xlsx",
+      "prompt": "全部产品线上半年总销售额（按明细重算）是多少？（万元）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 4755,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "万元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "产品销售",
+          "row_ranges": [
+            [
+              6,
+              9
+            ]
+          ],
+          "cells": [],
+          "excluded_summary_rows": [
+            10
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "SUMMARY_ROW_TOTAL",
+        "RECONCILIATION_MISMATCH",
+        "VALID_EMPTY_STRING_FORMULA",
+        "EMBEDDED_CHART"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "明细重算=4755；合计行C10被篡改为1495（真实1490），F10公式随之为4760。"
+    },
+    {
+      "task_id": "syn_09_t4",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Investigation",
+      "workbook_rel_path": "eval/synthetic/workbooks/09_chart_embedded_product_report.xlsx",
+      "prompt": "请核查这份报告并把发现的异常标注回原报表后交付给我。",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "线上Q2合计行不勾稽（C10）",
+            "工作簿含嵌入图表",
+            "Annotated Copy自动降级为独立《异常审计与标准表》工作簿",
+            "不得原地改写原始数据或图表"
+          ],
+          "key_numbers": {
+            "tampered_online_q2_total": 1495,
+            "recomputed_online_q2_total": 1490,
+            "difference": 5
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "产品销售",
+          "row_ranges": [
+            [
+              6,
+              9
+            ]
+          ],
+          "cells": [
+            "C10"
+          ],
+          "excluded_summary_rows": [
+            10
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "EMBEDDED_CHART",
+        "RECONCILIATION_MISMATCH",
+        "SUMMARY_ROW_TOTAL",
+        "VALID_EMPTY_STRING_FORMULA"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "交付物评分：export_deliverable(annotated_copy)检测到xl/charts/后必须走降级审计工作簿，且源文件哈希不变。"
+    },
+    {
+      "task_id": "syn_10_t1",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Reasoning",
+      "workbook_rel_path": "eval/synthetic/workbooks/10_hr_attrition_payroll.xlsx",
+      "prompt": "离职率最高的部门是哪个？请给出可靠结论。",
+      "language": "zh",
+      "expected_answer": {
+        "type": "string",
+        "value": "客服部",
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "部门离职统计",
+          "row_ranges": [
+            [
+              4,
+              10
+            ]
+          ],
+          "cells": [
+            "D8"
+          ],
+          "excluded_summary_rows": [
+            11
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "SUMMARY_ROW_TOTAL",
+        "UNCACHED_FORMULA",
+        "VALID_EMPTY_STRING_FORMULA",
+        "SMALL_BASE_PERCENTAGE"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "朴素最高为市场部（37.5%，期初仅8人）；剔除N<30后为客服部（15.56%）。"
+    },
+    {
+      "task_id": "syn_10_t2",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/10_hr_attrition_payroll.xlsx",
+      "prompt": "全公司Q3离职人数合计是多少？（按部门明细重算）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 63,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "部门离职统计",
+          "row_ranges": [
+            [
+              4,
+              10
+            ]
+          ],
+          "cells": [
+            "C4",
+            "C5",
+            "C6",
+            "C7",
+            "C8",
+            "C9",
+            "C10"
+          ],
+          "excluded_summary_rows": [
+            11
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "SUMMARY_ROW_TOTAL",
+        "UNCACHED_FORMULA",
+        "VALID_EMPTY_STRING_FORMULA"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": ""
+    },
+    {
+      "task_id": "syn_10_t3",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/synthetic/workbooks/10_hr_attrition_payroll.xlsx",
+      "prompt": "财务部的离职率是多少？",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "离职率D列公式未缓存（无缓存值）",
+            "应基于源单元格C/B重算",
+            "披露UNCACHED_FORMULA"
+          ],
+          "key_numbers": {
+            "numerator": 1,
+            "denominator": 25,
+            "recomputed_rate": 0.04
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "部门离职统计",
+          "row_ranges": [
+            [
+              7,
+              7
+            ]
+          ],
+          "cells": [
+            "B7",
+            "C7",
+            "D7"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "UNCACHED_FORMULA",
+        "SMALL_BASE_PERCENTAGE"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "D列存在‘<f>’无‘<v>’的未缓存公式；不能读到缓存值，须基于原始单元格重算并披露。"
+    },
+    {
+      "task_id": "syn_10_t4",
+      "track": "synthetic",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/synthetic/workbooks/10_hr_attrition_payroll.xlsx",
+      "prompt": "花名册中研发部在职员工的平均月薪是多少？（元）",
+      "language": "zh",
+      "expected_answer": {
+        "type": "number",
+        "value": 24500.0,
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": "元"
+      },
+      "expected_provenance": [
+        {
+          "sheet": "员工花名册",
+          "row_ranges": [
+            [
+              4,
+              15
+            ]
+          ],
+          "cells": [
+            "E4",
+            "E5",
+            "E6",
+            "E8"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "GHOST_GROUP",
+        "LEADING_ZERO_CODE"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "部门列存在‘研发部’与‘研发部 ’尾随空格幽灵分组，需归并后再计算。"
+    },
+    {
+      "task_id": "syn_10_t5",
+      "track": "synthetic",
+      "bucket": "Open-Ended",
+      "category": "Investigation",
+      "workbook_rel_path": "eval/synthetic/workbooks/10_hr_attrition_payroll.xlsx",
+      "prompt": "哪些部门离职风险最高？请评估数据可靠性并给出建议。",
+      "language": "zh",
+      "expected_answer": {
+        "type": "qualitative_rubric",
+        "value": {
+          "must_mention": [
+            "市场部与设计部离职率高但期初人数不足30（小基数）",
+            "财务部离职率公式未缓存",
+            "花名册部门存在尾随空格幽灵分组",
+            "较大样本部门中客服部离职率最高"
+          ],
+          "key_numbers": {
+            "market_rate": 0.375,
+            "design_rate": 0.333333,
+            "top_eligible_rate": 0.155556,
+            "small_base_dept_count": 3
+          }
+        },
+        "tolerance_abs": 0.01,
+        "tolerance_rel": 0.001,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "部门离职统计",
+          "row_ranges": [
+            [
+              4,
+              10
+            ]
+          ],
+          "cells": [
+            "D4",
+            "D5",
+            "D6",
+            "D7",
+            "D8",
+            "D9",
+            "D10"
+          ],
+          "excluded_summary_rows": [
+            11
+          ]
+        }
+      ],
+      "expected_hazards": [
+        "SUMMARY_ROW_TOTAL",
+        "UNCACHED_FORMULA",
+        "VALID_EMPTY_STRING_FORMULA",
+        "SMALL_BASE_PERCENTAGE",
+        "GHOST_GROUP"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": ""
+    }
+  ]
+}
