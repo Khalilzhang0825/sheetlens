@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.sheetlens/
+.cache/
+*.duckdb
+*.duckdb.wal
+.env
+.env.local
+.DS_Store
