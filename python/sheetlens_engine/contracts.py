@@ -1,0 +1,804 @@
+"""Frozen single-source-of-truth wire contracts for the SheetLens engine.
+
+Everything that crosses the TS Runtime <-> Python Worker boundary is defined
+here as strict Pydantic v2 models (``extra="forbid"``, ``frozen=True``). The TS
+runtime mirrors these schemas (``python -m sheetlens_engine.contracts`` dumps
+them as JSON Schema).
+
+Conventions (apply to every primitive):
+
+* All keys are ``snake_case``.
+* Row / column numbers are **1-based absolute worksheet coordinates** (the same
+  numbers ``peek_region`` shows in ``coord``), never offsets relative to a
+  region.
+* Cell references are A1 strings (``"B7"``); cross-sheet references use
+  ``"Sheet!B7"``.
+* Hard caps (``peek_region.max_rows <= 40``, ``search_workbook.limit <= 100``,
+  ``query_canonical.preview_limit <= 25``) are **clamped** by the tool, which
+  then emits a ``WARN`` item in ``gates_and_traps`` (they are not validation
+  errors) so a slightly-too-large LLM argument never dead-ends the loop.
+
+Wire framing (one JSON object per line):
+
+* request:  ``{"id": <str|int>, "method": <str>, "params": {...}, "runtime": {...}?}``
+* response: ``{"id": <same id>, "result": <ToolEnvelope>}``
+
+``runtime`` carries runtime-only fields (``allowed_tables``,
+``audit_ledger_snapshot``) injected by the TS runtime; they are **never** part
+of an LLM-visible ``params`` schema.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+# ---------------------------------------------------------------------------
+# Base & enums
+# ---------------------------------------------------------------------------
+
+
+class StrictModel(BaseModel):
+    """Base for every contract model: frozen, no unknown keys."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+Status = Literal["ok", "hard_blocked", "soft_blocked", "clarification_required", "error"]
+Severity = Literal["HARD_BLOCK", "SOFT_BLOCK", "CLARIFY", "WARN", "INFO"]
+GateVerdictValue = Literal["PASS", "HARD_BLOCK", "SOFT_BLOCK", "CLARIFY", "WARN"]
+CellDataType = Literal["string", "number", "bool", "date", "datetime", "time", "duration", "error", "empty"]
+FormulaState = Literal["none", "cached", "uncached", "error", "empty_string"]
+SummaryLevel = Literal["group", "total"]
+VerificationBasis = Literal["reconciled", "mismatch", "no_source_checksum"]
+ProvenanceGranularity = Literal["row_exact", "group_compressed", "query_scoped"]
+WorkbookFormat = Literal["xlsx", "csv"]
+SheetState = Literal["visible", "hidden", "veryHidden"]
+ColumnInferredType = Literal["integer", "float", "string", "id_code", "date", "datetime", "time", "boolean", "empty"]
+AmbiguityType = Literal["metric_caliber", "unit_conflict", "reconciliation_mismatch", "hidden_rows", "scope"]
+DeliverableFormat = Literal["clean_csv", "clean_xlsx", "annotated_copy", "html_report"]
+CanonicalTableStatus = Literal["query_ready", "overridden", "soft_blocked"]
+JsonScalar = str | int | float | bool | None
+
+# Gate identifiers (the 5 high-ROI Verification Gates).
+GATE_STRUCTURE = "G1_STRUCTURE"
+GATE_SUMMARY_RECONCILIATION = "G2_SUMMARY_RECONCILIATION"
+GATE_HIDDEN_FILTER = "G3_HIDDEN_FILTER"
+GATE_FORMULA_FIDELITY = "G4_FORMULA_FIDELITY"
+GATE_UNIT_SCALE = "G5_UNIT_SCALE"
+GATE_IDS = (GATE_STRUCTURE, GATE_SUMMARY_RECONCILIATION, GATE_HIDDEN_FILTER, GATE_FORMULA_FIDELITY, GATE_UNIT_SCALE)
+
+# Analytical Trap identifiers.
+TRAP_GHOST_GROUP = "TRAP_GHOST_GROUP"
+TRAP_TIME_SERIES_GAP = "TRAP_TIME_SERIES_GAP"
+TRAP_INCOMPLETE_TRAILING_PERIOD = "TRAP_INCOMPLETE_TRAILING_PERIOD"
+TRAP_TABLE_SKEW = "TRAP_TABLE_SKEW"
+TRAP_SMALL_BASE = "TRAP_SMALL_BASE"
+TRAP_TOP1_CONCENTRATION = "TRAP_TOP1_CONCENTRATION"
+TRAP_WHERE_GHOST_GROUP = "TRAP_WHERE_GHOST_GROUP"
+
+# Non-gate notices (e.g. clamped caps) use kind="notice".
+NOTICE_CAP_CLAMPED = "NOTICE_CAP_CLAMPED"
+
+# Hard caps.
+PEEK_DEFAULT_ROWS = 25
+PEEK_MAX_ROWS_CAP = 40
+SEARCH_DEFAULT_LIMIT = 30
+SEARCH_MAX_LIMIT = 100
+QUERY_PREVIEW_CAP = 25
+VIEWPORT_MAX_PAGE_ROWS = 500
+QUERY_TIMEOUT_SECONDS = 15.0
+ROW_EXACT_MAX_ROWS = 20
+
+
+class ErrorCode:
+    """Canonical ``error_code`` values (open set: tools may add namespaced codes)."""
+
+    INVALID_JSON = "INVALID_JSON"
+    INVALID_REQUEST = "INVALID_REQUEST"
+    INVALID_PARAMS = "INVALID_PARAMS"
+    UNKNOWN_METHOD = "UNKNOWN_METHOD"
+    NOT_IMPLEMENTED = "NOT_IMPLEMENTED"
+    RUNTIME_ONLY_TOOL = "RUNTIME_ONLY_TOOL"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+    CONTRACT_VIOLATION = "CONTRACT_VIOLATION"
+    NO_WORKBOOK = "NO_WORKBOOK"
+    WORKBOOK_NOT_FOUND = "WORKBOOK_NOT_FOUND"
+    WORKBOOK_CORRUPT = "WORKBOOK_CORRUPT"
+    UNSUPPORTED_FORMAT = "UNSUPPORTED_FORMAT"
+    SHEET_NOT_FOUND = "SHEET_NOT_FOUND"
+    REGION_NOT_FOUND = "REGION_NOT_FOUND"
+    INVALID_RANGE = "INVALID_RANGE"
+    UNKNOWN_TABLE = "UNKNOWN_TABLE"
+    TABLE_NOT_ALLOWED = "TABLE_NOT_ALLOWED"
+    UNKNOWN_QUERY_ID = "UNKNOWN_QUERY_ID"
+    READ_ONLY_VIOLATION = "READ_ONLY_VIOLATION"
+    SQL_ERROR = "SQL_ERROR"
+    QUERY_TIMEOUT = "QUERY_TIMEOUT"
+    FORMULA_ERROR = "FORMULA_ERROR"
+    UNCACHED_FORMULA = "UNCACHED_FORMULA"
+
+
+# ---------------------------------------------------------------------------
+# Unified response envelope
+# ---------------------------------------------------------------------------
+
+
+class GateTrapItem(StrictModel):
+    """One Verification Gate verdict, Analytical Trap, or notice."""
+
+    kind: Literal["gate", "trap", "notice"]
+    id: str = Field(description="Gate id (G1_..G5_), trap id (TRAP_*) or notice id (NOTICE_*)")
+    severity: Severity
+    message: str
+    cells: list[str] = Field(default_factory=list, description="Affected cells as 'Sheet!A1' refs")
+    table_id: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
+    overridable: bool = False
+    overridden: bool = False
+    override_reason: str | None = None
+
+
+class LedgerRef(StrictModel):
+    table_id: str | None = None
+    query_id: str | None = None
+    artifact_path: str | None = None
+
+
+class NextAction(StrictModel):
+    tool: str
+    reason: str
+    suggested_params: dict[str, Any] | None = None
+
+
+class ToolEnvelope(StrictModel):
+    """Unified ``structuredContent`` envelope returned by every tool."""
+
+    status: Status
+    error_code: str | None = None
+    data: dict[str, Any] = Field(default_factory=dict)
+    gates_and_traps: list[GateTrapItem] = Field(default_factory=list)
+    ledger_ref: LedgerRef = Field(default_factory=LedgerRef)
+    next_actions: list[NextAction] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _error_needs_code(self) -> "ToolEnvelope":
+        if self.status == "error" and not self.error_code:
+            raise ValueError("status='error' requires a non-empty error_code")
+        return self
+
+
+# ---------------------------------------------------------------------------
+# Shared value objects
+# ---------------------------------------------------------------------------
+
+
+class GateOverrideRequest(StrictModel):
+    gate_id: str
+    reason: str = Field(min_length=5, description="Evidence-based justification; disclosed verbatim in the Audit Trailer")
+
+
+class GateVerdict(StrictModel):
+    gate_id: str
+    verdict: GateVerdictValue
+    message: str = ""
+    cells: list[str] = Field(default_factory=list)
+    overridden: bool = False
+    override_reason: str | None = None
+
+
+class GateOverrideRecord(StrictModel):
+    table_id: str
+    gate_id: str
+    reason: str
+
+
+class SummaryRowRef(StrictModel):
+    row: int = Field(ge=1)
+    level: SummaryLevel
+    label: str | None = None
+
+
+class ComplexObjects(StrictModel):
+    charts: bool = False
+    pivot_tables: bool = False
+    vba: bool = False
+
+
+# ---------------------------------------------------------------------------
+# 1. inspect_workbook
+# ---------------------------------------------------------------------------
+
+
+class InspectWorkbookParams(StrictModel):
+    sheets: list[str] | None = None
+
+
+class TableRegion(StrictModel):
+    region_id: str
+    range: str
+    header_rows: list[int] = Field(default_factory=list)
+    title_rows: list[int] = Field(default_factory=list)
+    summary_rows: list[SummaryRowRef] = Field(default_factory=list)
+    footnote_rows: list[int] = Field(default_factory=list)
+
+
+class SheetMap(StrictModel):
+    name: str
+    index: int
+    state: SheetState
+    dimensions: str | None
+    max_row: int
+    max_col: int
+    hidden_rows: int
+    hidden_cols: int
+    filtered_rows: int
+    merged_ranges: int
+    formula_errors: int
+    uncached_formulas: int
+    comments: int
+    regions: list[TableRegion] = Field(default_factory=list)
+
+
+class InspectWorkbookData(StrictModel):
+    format: WorkbookFormat
+    workbook_name: str
+    has_complex_objects: ComplexObjects
+    sheets: list[SheetMap]
+
+
+# ---------------------------------------------------------------------------
+# 2. search_workbook
+# ---------------------------------------------------------------------------
+
+
+class SearchWorkbookParams(StrictModel):
+    query: str = Field(min_length=1)
+    mode: Literal["substring", "regex"] = "substring"
+    scope: Literal["values", "formulas", "comments", "all"] = "all"
+    sheets: list[str] | None = None
+    limit: int = Field(default=SEARCH_DEFAULT_LIMIT, ge=1, description="Clamped to 100")
+
+
+class SearchMatch(StrictModel):
+    sheet: str
+    cell: str
+    match_in: Literal["values", "formulas", "comments"]
+    value: JsonScalar
+    formula: str | None = None
+    comment: str | None = None
+    region_id: str | None = None
+    row_preview: str
+
+
+class SearchWorkbookData(StrictModel):
+    total_matches: int
+    truncated: bool
+    matches: list[SearchMatch]
+
+
+# ---------------------------------------------------------------------------
+# 3. peek_region
+# ---------------------------------------------------------------------------
+
+
+class PeekRegionParams(StrictModel):
+    sheet: str
+    range: str = Field(description="A1 range, e.g. 'A1:F30'")
+    max_rows: int = Field(default=PEEK_DEFAULT_ROWS, ge=1, description="Clamped to 40")
+    include_hidden: bool = True
+
+
+class PeekCell(StrictModel):
+    coord: str
+    value: JsonScalar
+    data_type: CellDataType
+    formula: str | None = None
+    number_format: str | None = None
+    merge_anchor: str | None = None
+    is_hidden_row: bool = False
+    is_hidden_col: bool = False
+    comment: str | None = None
+    hazard_tag: Literal["formula_error", "uncached_formula", "hidden", "merged"] | None = None
+
+
+class PeekRow(StrictModel):
+    row: int
+    is_hidden: bool
+    cells: list[PeekCell]
+
+
+class RegionHazards(StrictModel):
+    hidden_rows: int = 0
+    formula_errors: int = 0
+    uncached_formulas: int = 0
+
+
+class PeekRegionData(StrictModel):
+    sheet: str
+    requested_range: str
+    range: str
+    rows_returned: int
+    truncated: bool
+    rows: list[PeekRow]
+    hazards: RegionHazards
+
+
+# ---------------------------------------------------------------------------
+# 4. normalize_region
+# ---------------------------------------------------------------------------
+
+
+class UnpivotSpec(StrictModel):
+    id_cols: list[str] = Field(min_length=1)
+    value_cols: list[str] = Field(min_length=1)
+    var_name: str
+    val_name: str
+
+
+TABLE_NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+
+
+class NormalizeRegionParams(StrictModel):
+    sheet: str
+    region_id: str | None = None
+    data_range: str | None = None
+    table_name: str = Field(pattern=TABLE_NAME_PATTERN, description="ASCII SQL identifier; becomes the table_id")
+    header_rows: list[int] | None = Field(default=None, description="Absolute 1-based sheet rows")
+    transpose: bool = False
+    row_header_cols: list[int] | None = Field(default=None, description="Absolute 1-based sheet columns")
+    hierarchy_col: int | None = Field(default=None, ge=1, description="Absolute 1-based sheet column")
+    summary_row_strategy: Literal["auto", "explicit", "none"] = "auto"
+    exclude_rows: list[int] | None = Field(default=None, description="Absolute 1-based sheet rows")
+    include_hidden_rows: bool = False
+    unit_map: dict[str, str] | None = None
+    unpivot: UnpivotSpec | None = None
+    override_gates: list[GateOverrideRequest] | None = None
+
+    @model_validator(mode="after")
+    def _needs_region_or_range(self) -> "NormalizeRegionParams":
+        if not self.region_id and not self.data_range:
+            raise ValueError("either region_id or data_range is required")
+        return self
+
+
+class TukeySummary(StrictModel):
+    count: int
+    min: float
+    q1: float
+    median: float
+    q3: float
+    max: float
+    iqr: float
+
+
+class ColumnProfile(StrictModel):
+    name: str
+    source_column: str | None = Field(default=None, description="Excel column letter")
+    header_cells: list[str] = Field(default_factory=list)
+    inferred_type: ColumnInferredType
+    declared_unit: str | None = None
+    is_summary_column: bool = False
+    null_count: int = 0
+    numeric_summary: TukeySummary | None = None
+
+
+class ReconciliationCheck(StrictModel):
+    summary_row: int
+    level: SummaryLevel
+    column: str
+    recorded: float | None
+    recomputed: float
+    delta: float | None
+    ok: bool
+    cells: list[str] = Field(default_factory=list)
+
+
+class NormalizeRegionData(StrictModel):
+    table_id: str
+    table_name: str
+    version: int = Field(ge=1)
+    sheet: str
+    source_range: str
+    query_ready: bool
+    row_count: int
+    columns: list[ColumnProfile]
+    excluded_summary_rows: list[SummaryRowRef] = Field(default_factory=list)
+    excluded_hidden_rows: list[int] = Field(default_factory=list)
+    excluded_rows: list[int] = Field(default_factory=list)
+    verification_basis: VerificationBasis
+    reconciliation_checks: list[ReconciliationCheck] = Field(default_factory=list)
+    gate_verdicts: list[GateVerdict] = Field(default_factory=list)
+    table_traps: list[GateTrapItem] = Field(default_factory=list)
+    gate_overrides: list[GateOverrideRecord] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# 5. query_canonical
+# ---------------------------------------------------------------------------
+
+
+class QueryCanonicalParams(StrictModel):
+    sql: str = Field(min_length=1)
+    preview_limit: int = Field(default=QUERY_PREVIEW_CAP, ge=1, description="Clamped to 25")
+
+
+class QueryColumn(StrictModel):
+    name: str
+    type: str
+
+
+class ProvenanceCellGroup(StrictModel):
+    table_id: str
+    sheet: str
+    row: int
+    cells: list[str]
+
+
+class ProvenanceRowRange(StrictModel):
+    table_id: str
+    sheet: str
+    group_key: dict[str, JsonScalar] = Field(default_factory=dict)
+    row_ranges: list[tuple[int, int]]
+
+
+class ProvenanceSummaryRow(StrictModel):
+    table_id: str
+    sheet: str
+    row: int
+    level: SummaryLevel
+
+
+class Provenance(StrictModel):
+    granularity: ProvenanceGranularity
+    tables: list[str]
+    exact_cells: list[ProvenanceCellGroup] | None = None
+    group_ranges: list[ProvenanceRowRange] | None = None
+    excluded_summary_rows: list[ProvenanceSummaryRow] = Field(default_factory=list)
+    sample_cells: list[str] = Field(default_factory=list)
+
+
+class QueryCanonicalData(StrictModel):
+    query_id: str
+    columns: list[QueryColumn]
+    total_rows: int
+    preview_rows: list[dict[str, JsonScalar]]
+    truncated: bool
+    provenance: Provenance
+    query_traps: list[GateTrapItem] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# 6. export_deliverable
+# ---------------------------------------------------------------------------
+
+
+class Annotation(StrictModel):
+    sheet: str
+    cell: str
+    message: str
+    severity: Literal["info", "warn", "error"] = "warn"
+
+
+class KpiCard(StrictModel):
+    label: str
+    query_id: str
+    row: int = Field(default=0, ge=0)
+    column: str
+    format: str | None = None
+
+
+class ReportTable(StrictModel):
+    title: str
+    query_id: str
+    max_rows: int | None = Field(default=None, ge=1)
+
+
+class ReportChart(StrictModel):
+    type: Literal["bar", "line"]
+    title: str
+    query_id: str
+    x_col: str
+    y_col: str
+    incomplete_last_period: bool = False
+
+
+class ReportSection(StrictModel):
+    heading: str
+    body_template: str
+    tables: list[ReportTable] | None = None
+    charts: list[ReportChart] | None = None
+
+
+class ReportSpec(StrictModel):
+    title: str
+    subtitle: str | None = None
+    executive_summary_template: str
+    kpi_cards: list[KpiCard] = Field(default_factory=list)
+    sections: list[ReportSection] = Field(default_factory=list)
+
+
+class ExportDeliverableParams(StrictModel):
+    format: DeliverableFormat
+    output_name: str | None = None
+    table_ids: list[str] | None = None
+    annotations: list[Annotation] | None = None
+    report_spec: ReportSpec | None = None
+
+    @model_validator(mode="after")
+    def _report_needs_spec(self) -> "ExportDeliverableParams":
+        if self.format == "html_report" and self.report_spec is None:
+            raise ValueError("format='html_report' requires report_spec")
+        return self
+
+
+class ExportDeliverableData(StrictModel):
+    format: DeliverableFormat
+    artifact_path: str
+    artifacts: list[str] = Field(default_factory=list)
+    table_ids: list[str] = Field(default_factory=list)
+    degraded_reason: str | None = None
+    source_unmodified: bool = True
+    annotations_applied: int = 0
+
+
+# ---------------------------------------------------------------------------
+# 7. request_clarification (executed by TS ClarificationHandler, never Python)
+# ---------------------------------------------------------------------------
+
+
+class ClarificationOption(StrictModel):
+    id: str = Field(min_length=1)
+    label: str
+    impact: str
+
+
+class RequestClarificationParams(StrictModel):
+    ambiguity_type: AmbiguityType
+    summary_with_findings: str = Field(min_length=1)
+    options: list[ClarificationOption] = Field(min_length=2)
+    default_option_id: str
+
+    @model_validator(mode="after")
+    def _default_must_exist(self) -> "RequestClarificationParams":
+        ids = [o.id for o in self.options]
+        if len(set(ids)) != len(ids):
+            raise ValueError("option ids must be unique")
+        if self.default_option_id not in ids:
+            raise ValueError("default_option_id must match one of options[].id")
+        return self
+
+
+class RequestClarificationData(StrictModel):
+    mode: Literal["interactive", "eval_auto"]
+    ambiguity_type: AmbiguityType
+    selected_option_id: str
+    assumed: bool
+    free_text: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Internal (non-LLM) RPCs
+# ---------------------------------------------------------------------------
+
+
+class ViewportSliceParams(StrictModel):
+    sheet: str
+    start_row: int = Field(ge=1)
+    end_row: int = Field(ge=1, description=f"Inclusive; page clamped to {VIEWPORT_MAX_PAGE_ROWS} rows")
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "ViewportSliceParams":
+        if self.end_row < self.start_row:
+            raise ValueError("end_row must be >= start_row")
+        return self
+
+
+class ViewportCell(StrictModel):
+    col: int
+    coord: str
+    value: JsonScalar
+    data_type: CellDataType
+
+
+class ViewportRow(StrictModel):
+    row: int
+    is_hidden: bool
+    summary_tag: SummaryLevel | None = None
+    cells: list[ViewportCell]
+
+
+class ViewportSliceData(StrictModel):
+    sheet: str
+    start_row: int
+    end_row: int
+    total_rows: int
+    has_more: bool
+    rows: list[ViewportRow]
+
+
+class PingParams(StrictModel):
+    pass
+
+
+class DuckDBStatus(StrictModel):
+    path: str
+    attached: bool
+    reattached: bool = Field(description="True when an existing session.duckdb file was re-opened (worker restart)")
+    memory_limit: str
+    canonical_table_count: int
+    cached_query_count: int
+
+
+class PingData(StrictModel):
+    pong: Literal[True] = True
+    protocol_version: str
+    engine_version: str
+    worker_pid: int
+    session_dir: str
+    workbook_path: str | None
+    workbook_loaded: bool
+    duckdb: DuckDBStatus
+    registered_tools: list[str]
+
+
+# ---------------------------------------------------------------------------
+# Runtime-only payloads (TS -> Python, never in LLM params)
+# ---------------------------------------------------------------------------
+
+
+class AuditTableEntry(StrictModel):
+    table_id: str
+    table_name: str
+    version: int = 1
+    active: bool = True
+    sheet: str
+    source_range: str
+    status: CanonicalTableStatus
+    verification_basis: VerificationBasis
+    row_count: int = 0
+    gate_verdicts: list[GateVerdict] = Field(default_factory=list)
+    gate_overrides: list[GateOverrideRecord] = Field(default_factory=list)
+    table_traps: list[GateTrapItem] = Field(default_factory=list)
+    excluded_summary_rows: list[SummaryRowRef] = Field(default_factory=list)
+    excluded_hidden_rows: list[int] = Field(default_factory=list)
+
+
+class AuditQueryEntry(StrictModel):
+    query_id: str
+    sql: str
+    table_ids: list[str]
+    provenance_granularity: ProvenanceGranularity
+    query_traps: list[GateTrapItem] = Field(default_factory=list)
+
+
+class ReconciliationMismatch(StrictModel):
+    table_id: str
+    summary_row: int
+    level: SummaryLevel
+    column: str
+    recorded: float | None
+    recomputed: float
+    cells: list[str] = Field(default_factory=list)
+
+
+class AmbiguityPointRecord(StrictModel):
+    ambiguity_type: AmbiguityType
+    summary_with_findings: str
+    options: list[ClarificationOption] = Field(default_factory=list)
+    default_option_id: str
+    selected_option_id: str | None = None
+    mode: Literal["interactive", "eval_auto"]
+    assumed: bool = False
+
+
+class CriticFinding(StrictModel):
+    kind: Literal["claim_sql_mismatch", "unexecuted_caliber", "sample_overlap", "derived_or_window_bias"]
+    severity: Literal["low", "medium", "high"]
+    detail: str
+    evidence_query_id: str | None = None
+
+
+class CriticVerdictRecord(StrictModel):
+    status: Literal["PASS", "WARN", "FAIL"]
+    attempt: int = Field(default=1, ge=1)
+    findings: list[CriticFinding] = Field(default_factory=list)
+
+
+class AuditLedgerSnapshot(StrictModel):
+    """Mechanical audit state injected by the TS runtime (``SessionLedger``)."""
+
+    session_id: str
+    generated_at: str
+    tables: list[AuditTableEntry] = Field(default_factory=list)
+    queries: list[AuditQueryEntry] = Field(default_factory=list)
+    gate_overrides: list[GateOverrideRecord] = Field(default_factory=list)
+    reconciliation_mismatches: list[ReconciliationMismatch] = Field(default_factory=list)
+    ambiguity_points: list[AmbiguityPointRecord] = Field(default_factory=list)
+    critic_verdicts: list[CriticVerdictRecord] = Field(default_factory=list)
+    critic_unresolved_conflict: bool = False
+    unverified_by_sql: bool = False
+
+
+class RuntimeContext(StrictModel):
+    """Runtime-injected request fields, hidden from LLM tool parameters."""
+
+    allowed_tables: list[str] | None = None
+    audit_ledger_snapshot: AuditLedgerSnapshot | None = None
+
+
+class WorkerRequest(StrictModel):
+    id: str | int | None = None
+    method: str = Field(min_length=1)
+    params: dict[str, Any] = Field(default_factory=dict)
+    runtime: RuntimeContext | None = None
+
+
+# ---------------------------------------------------------------------------
+# Tool catalogue
+# ---------------------------------------------------------------------------
+
+PRIMITIVE_TOOLS: tuple[str, ...] = (
+    "inspect_workbook",
+    "search_workbook",
+    "peek_region",
+    "normalize_region",
+    "query_canonical",
+    "export_deliverable",
+    "request_clarification",
+)
+INTERNAL_RPCS: tuple[str, ...] = ("_viewport_slice", "_ping")
+#: Primitives executed by the TS runtime itself; the Python worker refuses them.
+RUNTIME_ONLY_TOOLS: frozenset[str] = frozenset({"request_clarification"})
+
+REQUEST_MODELS: dict[str, type[StrictModel]] = {
+    "inspect_workbook": InspectWorkbookParams,
+    "search_workbook": SearchWorkbookParams,
+    "peek_region": PeekRegionParams,
+    "normalize_region": NormalizeRegionParams,
+    "query_canonical": QueryCanonicalParams,
+    "export_deliverable": ExportDeliverableParams,
+    "request_clarification": RequestClarificationParams,
+    "_viewport_slice": ViewportSliceParams,
+    "_ping": PingParams,
+}
+
+#: ``data`` model validated by the dispatcher whenever a tool returns status="ok".
+RESPONSE_DATA_MODELS: dict[str, type[StrictModel]] = {
+    "inspect_workbook": InspectWorkbookData,
+    "search_workbook": SearchWorkbookData,
+    "peek_region": PeekRegionData,
+    "normalize_region": NormalizeRegionData,
+    "query_canonical": QueryCanonicalData,
+    "export_deliverable": ExportDeliverableData,
+    "request_clarification": RequestClarificationData,
+    "_viewport_slice": ViewportSliceData,
+    "_ping": PingData,
+}
+
+
+def tool_json_schemas() -> dict[str, Any]:
+    """JSON Schemas for TS mirroring: envelope, runtime payloads, and per-tool params/data."""
+    return {
+        "protocol": {
+            "request": WorkerRequest.model_json_schema(),
+            "envelope": ToolEnvelope.model_json_schema(),
+            "runtime": RuntimeContext.model_json_schema(),
+            "audit_ledger_snapshot": AuditLedgerSnapshot.model_json_schema(),
+        },
+        "tools": {
+            name: {
+                "internal": name in INTERNAL_RPCS,
+                "runtime_only": name in RUNTIME_ONLY_TOOLS,
+                "parameters": REQUEST_MODELS[name].model_json_schema(),
+                "data": RESPONSE_DATA_MODELS[name].model_json_schema(),
+            }
+            for name in (*PRIMITIVE_TOOLS, *INTERNAL_RPCS)
+        },
+    }
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI convenience
+    print(json.dumps(tool_json_schemas(), ensure_ascii=False, indent=2))
