@@ -57,3 +57,9 @@ class SessionContext:
         if self._db is not None:
             self._db.close()
             self._db = None
+
+    def __enter__(self) -> "SessionContext":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
