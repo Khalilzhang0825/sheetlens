@@ -3,6 +3,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { ERROR_CODES } from "../contracts.js";
+import type { ThinkingLevelOption } from "../runtime/sheetlens-runtime.js";
 import {
   WebSessionManager,
   type WebSessionManagerOptions,
@@ -25,6 +26,24 @@ export interface WebServerInstance {
 }
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
+const VALID_THINKING_LEVELS = new Set([
+  "auto",
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+]);
+
+function parseThinkingLevelOption(raw: unknown): ThinkingLevelOption | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (VALID_THINKING_LEVELS.has(trimmed)) {
+    return trimmed as ThinkingLevelOption;
+  }
+  return undefined;
+}
 
 function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
   const body = JSON.stringify(payload);
@@ -184,7 +203,15 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
         return;
       }
 
-      // 2. POST /api/sessions -> Upload .xlsx/.csv (multipart/form-data OR JSON base64) & start session
+      // 2. GET /api/sessions -> List active memory sessions + disk-persisted sessions
+      if (method === "GET" && pathname === "/api/sessions") {
+        sendJson(res, 200, {
+          sessions: manager.listSessions(),
+        });
+        return;
+      }
+
+      // 3. POST /api/sessions -> Upload .xlsx/.csv (multipart/form-data OR JSON base64) & start session
       if (method === "POST" && pathname === "/api/sessions") {
         const contentType = String(req.headers["content-type"] ?? "");
         const rawBody = await readRequestBody(req);
@@ -193,6 +220,8 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
         let fileBuffer: Buffer | undefined;
         let question = "";
         let verify = false;
+        let thinkingLevel: ThinkingLevelOption | undefined;
+        let locale: string | undefined;
 
         if (contentType.toLowerCase().includes("multipart/form-data")) {
           const parsed = parseMultipartFormData(rawBody, contentType);
@@ -200,6 +229,8 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
           fileBuffer = parsed.fileContent;
           question = (parsed.fields.question ?? "").trim();
           verify = parsed.fields.verify === "true" || parsed.fields.verify === "1";
+          thinkingLevel = parseThinkingLevelOption(parsed.fields.thinkingLevel ?? parsed.fields.thinking);
+          locale = parsed.fields.locale;
         } else {
           let bodyObj: Record<string, unknown>;
           try {
@@ -222,6 +253,10 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
           }
           question = typeof bodyObj.question === "string" ? bodyObj.question.trim() : "";
           verify = Boolean(bodyObj.verify);
+          thinkingLevel = parseThinkingLevelOption(bodyObj.thinkingLevel ?? bodyObj.thinking);
+          if (typeof bodyObj.locale === "string") {
+            locale = bodyObj.locale;
+          }
         }
 
         if (!fileBuffer || fileBuffer.length === 0) {
@@ -244,6 +279,8 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
           content: fileBuffer,
           question,
           verify,
+          ...(thinkingLevel ? { thinkingLevel } : {}),
+          ...(locale ? { locale } : {}),
         });
         sendJson(res, 201, created);
         return;
@@ -255,7 +292,7 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
         const sessionId = decodeURIComponent(sessionMatch[1]);
         const subRoute = sessionMatch[2] ?? "";
 
-        // 3. GET /api/sessions/:id -> Session snapshot
+        // 4. GET /api/sessions/:id -> Session snapshot (supports active memory & disk-persisted sessions)
         if (method === "GET" && subRoute === "") {
           const snapshot = manager.getSessionSnapshot(sessionId);
           if (!snapshot) {
@@ -266,13 +303,24 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
           return;
         }
 
-        // 4. GET /api/sessions/:id/events -> SSE stream with buffered replay
+        // 5. GET /api/sessions/:id/events -> SSE stream with buffered replay
         if (method === "GET" && subRoute === "events") {
-          const session = manager.getSession(sessionId);
+          const session =
+            manager.getSession(sessionId) ?? (await manager.ensureActiveSession(sessionId));
           if (!session) {
             sendJson(res, 404, { error: "Session not found", code: "SESSION_NOT_FOUND" });
             return;
           }
+
+          const sinceParam =
+            url.searchParams.get("since") ??
+            (typeof req.headers["last-event-id"] === "string"
+              ? req.headers["last-event-id"]
+              : undefined);
+          const sinceSeq = sinceParam ? Number(sinceParam) : 0;
+          const keepAlive =
+            url.searchParams.get("keepAlive") === "1" ||
+            url.searchParams.get("keep_alive") === "1";
 
           res.writeHead(200, {
             "Content-Type": "text/event-stream; charset=utf-8",
@@ -282,19 +330,29 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
           });
           res.flushHeaders?.();
 
-          // Replay all buffered events so late-connecting clients miss nothing.
+          // Replay buffered events after sinceSeq so late-connecting or multi-turn clients miss nothing.
           for (const evt of session.events) {
-            writeSseFrame(res, evt);
+            if (!Number.isFinite(sinceSeq) || evt.seq > sinceSeq) {
+              writeSseFrame(res, evt);
+            }
           }
 
-          if (session.status === "completed" || session.status === "error") {
+          if (
+            !keepAlive &&
+            (session.status === "completed" ||
+              session.status === "aborted" ||
+              session.status === "error")
+          ) {
             res.end();
             return;
           }
 
           const onEvent = (evt: WebSseEvent) => {
             writeSseFrame(res, evt);
-            if (evt.event === "session_complete" || evt.event === "session_error") {
+            if (
+              !keepAlive &&
+              (evt.event === "session_complete" || evt.event === "session_error")
+            ) {
               session.subscribers.delete(onEvent);
               res.end();
             }
@@ -307,8 +365,65 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
           return;
         }
 
-        // 5. POST /api/sessions/:id/clarify -> Resolve pending ClarificationDeferred
-        if (method === "POST" && subRoute === "clarify") {
+        // 6. POST /api/sessions/:id/messages -> Multi-turn follow-up via runtime.runFollowUp
+        if (method === "POST" && subRoute === "messages") {
+          const rawBody = await readRequestBody(req);
+          let payload: Record<string, unknown>;
+          try {
+            payload = JSON.parse(rawBody.toString("utf8") || "{}") as Record<string, unknown>;
+          } catch {
+            sendJson(res, 400, { error: "Invalid JSON body", code: ERROR_CODES.INVALID_JSON });
+            return;
+          }
+          const prompt =
+            typeof payload.prompt === "string"
+              ? payload.prompt
+              : typeof payload.question === "string"
+                ? payload.question
+                : typeof payload.message === "string"
+                  ? payload.message
+                  : typeof payload.text === "string"
+                    ? payload.text
+                    : "";
+          const outcome = await manager.sendMessage(sessionId, {
+            prompt,
+            ...(payload.verify !== undefined ? { verify: Boolean(payload.verify) } : {}),
+            ...(typeof payload.locale === "string" ? { locale: payload.locale } : {}),
+          });
+          sendJson(res, outcome.statusCode, outcome.body);
+          return;
+        }
+
+        // 7. POST /api/sessions/:id/compact -> Manual context compaction
+        if (method === "POST" && subRoute === "compact") {
+          const rawBody = await readRequestBody(req);
+          let payload: Record<string, unknown> = {};
+          if (rawBody.length > 0) {
+            try {
+              payload = JSON.parse(rawBody.toString("utf8")) as Record<string, unknown>;
+            } catch {
+              sendJson(res, 400, { error: "Invalid JSON body", code: ERROR_CODES.INVALID_JSON });
+              return;
+            }
+          }
+          const focus =
+            typeof payload.focus === "string" && payload.focus.trim().length > 0
+              ? payload.focus.trim()
+              : undefined;
+          const outcome = await manager.compactSession(sessionId, focus);
+          sendJson(res, outcome.statusCode, outcome.body);
+          return;
+        }
+
+        // 8. POST /api/sessions/:id/abort -> Cancel in-flight turn cleanly
+        if (method === "POST" && subRoute === "abort") {
+          const outcome = manager.abortSession(sessionId);
+          sendJson(res, outcome.statusCode, outcome.body);
+          return;
+        }
+
+        // 9. POST /api/sessions/:id/clarify (or /clarifications) -> Resolve pending ClarificationDeferred
+        if (method === "POST" && (subRoute === "clarify" || subRoute === "clarifications")) {
           const rawBody = await readRequestBody(req);
           let payload: Record<string, unknown>;
           try {
@@ -328,7 +443,7 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
           return;
         }
 
-        // 6. GET /api/sessions/:id/sheet-window -> Paginated read-only sheet rows via _viewport_slice
+        // 10. GET /api/sessions/:id/sheet-window -> Paginated read-only sheet rows via _viewport_slice
         if (method === "GET" && subRoute === "sheet-window") {
           const sheet = url.searchParams.get("sheet") ?? "";
           const startRow = Number(url.searchParams.get("start_row") ?? "1");
@@ -346,10 +461,12 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
           return;
         }
 
-        // 7. GET /api/sessions/:id/deliverables -> List deliverables
+        // 11. GET /api/sessions/:id/deliverables -> List deliverables
         if (method === "GET" && subRoute === "deliverables") {
-          const session = manager.getSession(sessionId);
-          if (!session) {
+          const hasSession =
+            Boolean(manager.getSession(sessionId)) ||
+            Boolean(manager.sessionStore.loadSession(sessionId));
+          if (!hasSession) {
             sendJson(res, 404, { error: "Session not found", code: "SESSION_NOT_FOUND" });
             return;
           }
@@ -360,7 +477,7 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
           return;
         }
 
-        // 8. GET /api/sessions/:id/deliverables/:filename -> Serve or download deliverable safely
+        // 12. GET /api/sessions/:id/deliverables/:filename -> Serve or download deliverable safely
         if (method === "GET" && subRoute.startsWith("deliverables/")) {
           const rawFilename = subRoute.slice("deliverables/".length);
           const resolved = manager.resolveDeliverableFile(sessionId, rawFilename);

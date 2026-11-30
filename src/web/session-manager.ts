@@ -9,6 +9,7 @@ import {
   type ClarificationOption,
   type CriticVerdictRecord,
   type InspectWorkbookData,
+  type PlanSnapshot,
   type SheetMap,
   type ToolEnvelope,
   type ViewportSliceData,
@@ -18,21 +19,40 @@ import {
   InteractiveDeferredClarificationHandler,
   type ClarificationDeferred,
 } from "../runtime/clarification.js";
-import type { MechanicalAuditTrailer } from "../runtime/ledger.js";
+import type { SheetLensRuntimeEvent } from "../runtime/events.js";
+import type { MechanicalAuditTrailer, SessionLedger } from "../runtime/ledger.js";
+import {
+  normalizeLocale,
+  presentCriticVerdict,
+  presentToolEnd,
+  presentToolStart,
+  type PresenterLocale,
+} from "../runtime/presenter.js";
+import {
+  SessionStore,
+  type LoadedSessionBundle,
+  type SessionStatus,
+} from "../runtime/session-store.js";
 import {
   SheetLensRuntime,
   type SheetLensRunResult,
   type SheetLensRuntimeOptions,
+  type ThinkingLevelOption,
 } from "../runtime/sheetlens-runtime.js";
 import {
   appendAgentEventToTrace,
   extractEnvelopeFromToolResult,
-  extractTextDeltaFromEvent,
+  extractMessageUpdateFromEvent,
   injectTraceReplayIntoHtml,
   type TraceReplayEvent,
 } from "./trace-replay.js";
 
-export type WebSessionStatus = "running" | "clarification_pending" | "completed" | "error";
+export type WebSessionStatus =
+  | "running"
+  | "clarification_pending"
+  | "completed"
+  | "aborted"
+  | "error";
 
 export interface WebSseEvent {
   seq: number;
@@ -60,14 +80,43 @@ export interface PendingClarificationView {
   default_option_id: string;
 }
 
+export interface WebThinkingState {
+  level: string;
+  active: boolean;
+  actor: "analyst" | "critic" | null;
+  fullThinking: string;
+  durationMs?: number;
+}
+
+export interface WebSessionSummary {
+  sessionId: string;
+  title: string;
+  workbookName: string;
+  workbookPath?: string;
+  createdAt: string;
+  updatedAt: string;
+  status: WebSessionStatus | SessionStatus;
+  turnCount: number;
+  verify: boolean;
+  locale: PresenterLocale;
+  resumable: boolean;
+  inMemory: boolean;
+}
+
 export interface WebSession {
   readonly sessionId: string;
   readonly sessionDir: string;
   readonly workbookPath: string;
   readonly workbookName: string;
-  readonly question: string;
-  readonly verify: boolean;
+  title: string;
+  question: string;
+  verify: boolean;
+  locale: PresenterLocale;
+  thinkingState: WebThinkingState;
+  userTurnCount: number;
   status: WebSessionStatus;
+  aborted: boolean;
+  attachedExternal: boolean;
   sheets: string[];
   sheetMaps: SheetMap[];
   readonly runtime: SheetLensRuntime;
@@ -75,7 +124,9 @@ export interface WebSession {
   readonly events: WebSseEvent[];
   readonly traceEvents: TraceReplayEvent[];
   readonly subscribers: Set<(evt: WebSseEvent) => void>;
-  readonly runPromise: Promise<void>;
+  readonly emitEvent: (eventName: string, payload: Record<string, unknown>) => WebSseEvent;
+  readonly handleAgentEvent: (actor: "analyst" | "critic", event: AgentEvent) => void;
+  runPromise: Promise<void>;
   result?: SheetLensRunResult;
   error?: string;
 }
@@ -89,6 +140,8 @@ export interface WebSessionManagerOptions {
   provider?: string;
   modelId?: string;
   maxTurns?: number;
+  thinkingLevel?: ThinkingLevelOption;
+  locale?: PresenterLocale | string;
   clarificationTimeoutMs?: number;
   supervisorOptions?: SheetLensRuntimeOptions["supervisorOptions"];
 }
@@ -98,6 +151,23 @@ export interface CreateWebSessionParams {
   content: Buffer;
   question: string;
   verify?: boolean;
+  thinkingLevel?: ThinkingLevelOption;
+  locale?: PresenterLocale | string;
+}
+
+export interface SendWebSessionMessageParams {
+  prompt: string;
+  verify?: boolean;
+  locale?: PresenterLocale | string;
+}
+
+export interface AttachRuntimeSessionMeta {
+  workbookName?: string;
+  question?: string;
+  title?: string;
+  verify?: boolean;
+  locale?: PresenterLocale | string;
+  lastResult?: SheetLensRunResult;
 }
 
 function sanitizeWorkbookFilename(filename: string): string {
@@ -112,6 +182,7 @@ function sanitizeWorkbookFilename(filename: string): string {
 
 export class WebSessionManager {
   readonly sessionsDir: string;
+  readonly sessionStore: SessionStore;
   private readonly ownsSessionsDir: boolean;
   private readonly options: WebSessionManagerOptions;
   private readonly sessions = new Map<string, WebSession>();
@@ -126,30 +197,73 @@ export class WebSessionManager {
       this.sessionsDir = fs.mkdtempSync(path.join(os.tmpdir(), "sheetlens-web-"));
       this.ownsSessionsDir = true;
     }
+    this.sessionStore = new SessionStore(this.sessionsDir);
   }
 
   getSession(sessionId: string): WebSession | undefined {
     return this.sessions.get(sessionId);
   }
 
-  async createSession(params: CreateWebSessionParams): Promise<{
-    sessionId: string;
-    status: WebSessionStatus;
-    workbookName: string;
-    sheets: string[];
-    sheetMaps: SheetMap[];
-  }> {
-    const sessionId = crypto.randomUUID();
-    const sessionDir = path.join(this.sessionsDir, sessionId);
-    const sourceDir = path.join(sessionDir, "source");
-    const deliverablesDir = path.join(sessionDir, "deliverables");
-    fs.mkdirSync(sourceDir, { recursive: true });
-    fs.mkdirSync(deliverablesDir, { recursive: true });
+  listSessions(): WebSessionSummary[] {
+    const summaries = new Map<string, WebSessionSummary>();
 
-    const workbookName = sanitizeWorkbookFilename(params.filename);
-    const workbookPath = path.join(sourceDir, workbookName);
-    fs.writeFileSync(workbookPath, params.content);
+    for (const meta of this.sessionStore.listSessions()) {
+      const wbPath = meta.workbookPath;
+      const duckdbPath = path.join(this.sessionStore.getSessionDir(meta.sessionId), "session.duckdb");
+      const resumable = Boolean(
+        (wbPath && fs.existsSync(wbPath)) || fs.existsSync(duckdbPath),
+      );
+      summaries.set(meta.sessionId, {
+        sessionId: meta.sessionId,
+        title: meta.title || meta.workbookName || meta.sessionId,
+        workbookName:
+          meta.workbookName ?? (meta.workbookPath ? path.basename(meta.workbookPath) : ""),
+        ...(meta.workbookPath ? { workbookPath: meta.workbookPath } : {}),
+        createdAt: meta.createdAt,
+        updatedAt: meta.updatedAt,
+        status: meta.status,
+        turnCount: Math.max(1, meta.turnCount),
+        verify: meta.verify,
+        locale: normalizeLocale(this.options.locale),
+        resumable,
+        inMemory: false,
+      });
+    }
 
+    for (const [id, session] of this.sessions.entries()) {
+      const persistedMeta =
+        this.sessionStore.readMeta(id) ?? session.runtime.sessionStore?.readMeta(id) ?? null;
+      const lastEventTs =
+        session.events.length > 0
+          ? session.events[session.events.length - 1].timestamp
+          : persistedMeta?.updatedAt ?? new Date().toISOString();
+      const turnCount = Math.max(
+        session.userTurnCount,
+        persistedMeta?.turnCount ?? 0,
+        1,
+      );
+      summaries.set(id, {
+        sessionId: id,
+        title: session.title || persistedMeta?.title || session.question || session.workbookName,
+        workbookName: session.workbookName,
+        ...(session.workbookPath ? { workbookPath: session.workbookPath } : {}),
+        createdAt: persistedMeta?.createdAt ?? lastEventTs,
+        updatedAt: lastEventTs,
+        status: session.status,
+        turnCount,
+        verify: session.verify,
+        locale: session.locale,
+        resumable: true,
+        inMemory: true,
+      });
+    }
+
+    return [...summaries.values()].sort(
+      (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
+    );
+  }
+
+  private async resolveModelAndStream(): Promise<{ model?: Model<Api>; streamFn: StreamFn }> {
     let model = this.options.model;
     let streamFn = this.options.streamFn;
     if (!streamFn) {
@@ -160,12 +274,35 @@ export class WebSessionManager {
       model = model ?? resolved.model;
       streamFn = resolved.streamFn;
     }
+    return { model, streamFn };
+  }
 
+  private wireSessionRuntime(
+    runtime: SheetLensRuntime,
+    clarificationHandler: InteractiveDeferredClarificationHandler,
+    initial: {
+      sessionId: string;
+      sessionDir: string;
+      workbookPath: string;
+      workbookName: string;
+      title: string;
+      question: string;
+      verify: boolean;
+      locale: PresenterLocale;
+      userTurnCount: number;
+      status: WebSessionStatus;
+      attachedExternal: boolean;
+      sheets: string[];
+      sheetMaps: SheetMap[];
+      result?: SheetLensRunResult;
+    },
+  ): WebSession {
     const events: WebSseEvent[] = [];
     const traceEvents: TraceReplayEvent[] = [];
     const subscribers = new Set<(evt: WebSseEvent) => void>();
+    const pendingToolArgs = new Map<string, unknown>();
 
-    const emitEvent = (eventName: string, payload: Record<string, unknown>) => {
+    const emitEvent = (eventName: string, payload: Record<string, unknown>): WebSseEvent => {
       const seq = events.length + 1;
       const timestamp = new Date().toISOString();
       const evt: WebSseEvent = {
@@ -187,26 +324,40 @@ export class WebSessionManager {
           // ignore closed listener
         }
       }
+      return evt;
     };
 
-    let sessionRef: WebSession | undefined;
-
-    const clarificationHandler = new InteractiveDeferredClarificationHandler({
-      timeoutMs: this.options.clarificationTimeoutMs ?? 300_000,
-      onPending: (deferred: ClarificationDeferred) => {
-        if (sessionRef) {
-          sessionRef.status = "clarification_pending";
-        }
-        emitEvent("clarification_requested", {
-          actor: "analyst",
-          toolCallId: deferred.toolCallId,
-          ambiguity_type: deferred.request.params.ambiguity_type,
-          summary_with_findings: deferred.request.params.summary_with_findings,
-          options: deferred.request.params.options,
-          default_option_id: deferred.request.params.default_option_id,
-        });
+    const session: WebSession = {
+      sessionId: initial.sessionId,
+      sessionDir: initial.sessionDir,
+      workbookPath: initial.workbookPath,
+      workbookName: initial.workbookName,
+      title: initial.title,
+      question: initial.question,
+      verify: initial.verify,
+      locale: initial.locale,
+      thinkingState: {
+        level: runtime.effectiveThinkingLevel,
+        active: false,
+        actor: null,
+        fullThinking: "",
       },
-    });
+      userTurnCount: initial.userTurnCount,
+      status: initial.status,
+      aborted: false,
+      attachedExternal: initial.attachedExternal,
+      sheets: initial.sheets,
+      sheetMaps: initial.sheetMaps,
+      runtime,
+      clarificationHandler,
+      events,
+      traceEvents,
+      subscribers,
+      emitEvent,
+      handleAgentEvent: (actor, event) => handleAgentEvent(actor, event),
+      runPromise: Promise.resolve(),
+      ...(initial.result ? { result: initial.result } : {}),
+    };
 
     const handleAgentEvent = (actor: "analyst" | "critic", event: AgentEvent) => {
       appendAgentEventToTrace(traceEvents, actor, event);
@@ -216,24 +367,40 @@ export class WebSessionManager {
           emitEvent("turn_start", { actor });
           break;
         case "message_update": {
-          const textInfo = extractTextDeltaFromEvent(event);
-          emitEvent("message_update", {
-            actor,
-            delta: textInfo?.delta ?? "",
-            fullText: textInfo?.fullText ?? "",
-          });
+          const upd = extractMessageUpdateFromEvent(event);
+          if (upd && upd.kind === "text") {
+            emitEvent("message_update", {
+              actor,
+              delta: upd.delta,
+              fullText: upd.fullText,
+              isDone: upd.isDone,
+            });
+          }
           break;
         }
-        case "tool_execution_start":
+        case "tool_execution_start": {
+          pendingToolArgs.set(event.toolCallId, event.args);
+          const semantic = presentToolStart(event.toolName, event.args, session.locale);
           emitEvent("tool_execution_start", {
             actor,
             toolCallId: event.toolCallId,
             toolName: event.toolName,
+            semantic,
             args: event.args,
           });
           break;
+        }
         case "tool_execution_end": {
+          const args = pendingToolArgs.get(event.toolCallId);
+          pendingToolArgs.delete(event.toolCallId);
           const env = extractEnvelopeFromToolResult(event.result);
+          const semantic = presentToolEnd(
+            event.toolName,
+            args,
+            env,
+            event.durationMs,
+            session.locale,
+          );
           emitEvent("tool_execution_end", {
             actor,
             toolCallId: event.toolCallId,
@@ -241,6 +408,8 @@ export class WebSessionManager {
             isError: event.isError,
             durationMs: event.durationMs,
             status: env?.status ?? (event.isError ? "error" : "ok"),
+            semantic,
+            focusTarget: semantic.focusTarget ?? null,
             gatesAndTraps: env?.gates_and_traps ?? [],
             ledgerRef: env?.ledger_ref ?? null,
             envelope: env ?? null,
@@ -256,34 +425,217 @@ export class WebSessionManager {
       }
     };
 
-    const verify = Boolean(params.verify);
-    const runtime = new SheetLensRuntime({
-      sessionId,
-      sessionDir,
-      workbookPath,
-      model,
-      streamFn,
-      criticModel: this.options.criticModel,
-      criticStreamFn: this.options.criticStreamFn,
-      clarificationHandler,
-      maxTurns: this.options.maxTurns,
-      verify,
-      supervisorOptions: this.options.supervisorOptions,
-      onCriticEvent: (ev) => handleAgentEvent("critic", ev),
-    });
+    const handleRuntimeEvent = (rtEvent: SheetLensRuntimeEvent) => {
+      switch (rtEvent.type) {
+        case "plan_update":
+          emitEvent("plan_update", {
+            explanation: rtEvent.plan.explanation,
+            steps: rtEvent.plan.steps,
+            updatedAt: rtEvent.plan.updatedAt,
+          });
+          break;
+        case "thinking_update":
+          session.thinkingState = {
+            level: runtime.effectiveThinkingLevel,
+            active: !rtEvent.isDone,
+            actor: rtEvent.actor,
+            fullThinking: rtEvent.fullThinking,
+            ...(rtEvent.durationMs !== undefined ? { durationMs: rtEvent.durationMs } : {}),
+          };
+          emitEvent("thinking_update", {
+            actor: rtEvent.actor,
+            delta: rtEvent.delta,
+            fullThinking: rtEvent.fullThinking,
+            isDone: rtEvent.isDone,
+            ...(rtEvent.durationMs !== undefined ? { durationMs: rtEvent.durationMs } : {}),
+          });
+          break;
+        case "context_compaction":
+          emitEvent("context_compaction", {
+            phase: rtEvent.phase,
+            trigger: rtEvent.trigger,
+            tokensBefore: rtEvent.tokensBefore,
+            ...(rtEvent.tokensAfter !== undefined ? { tokensAfter: rtEvent.tokensAfter } : {}),
+            preservedTables: rtEvent.preservedTables,
+            preservedQueries: rtEvent.preservedQueries,
+            ...(rtEvent.thrashingGuarded !== undefined
+              ? { thrashingGuarded: rtEvent.thrashingGuarded }
+              : {}),
+            ...(rtEvent.focus ? { focus: rtEvent.focus } : {}),
+          });
+          break;
+      }
+    };
 
-    // Hook recordCriticVerdict so SSE emits `critic_verdict` immediately on each Critic round.
     const origRecordCritic = runtime.ledger.recordCriticVerdict.bind(runtime.ledger);
     runtime.ledger.recordCriticVerdict = (verdict: CriticVerdictRecord) => {
       origRecordCritic(verdict);
       emitEvent("critic_verdict", {
         actor: "critic",
         verdict,
+        semantic: presentCriticVerdict(verdict, session.locale),
         allVerdicts: [...runtime.ledger.criticVerdicts],
       });
     };
 
     runtime.subscribe((ev) => handleAgentEvent("analyst", ev));
+    runtime.subscribeRuntimeEvents((ev) => handleRuntimeEvent(ev));
+
+    return session;
+  }
+
+  private enrichHtmlDeliverablesWithTrace(session: WebSession): void {
+    for (const d of session.runtime.ledger.deliverables) {
+      if (d.format === "html_report" && d.artifact_path && fs.existsSync(d.artifact_path)) {
+        try {
+          const rawHtml = fs.readFileSync(d.artifact_path, "utf8");
+          const enriched = injectTraceReplayIntoHtml(rawHtml, session.traceEvents);
+          fs.writeFileSync(d.artifact_path, enriched, "utf8");
+        } catch {
+          // ignore non-fatal trace enrichment error
+        }
+      }
+    }
+  }
+
+  private launchTurnExecution(
+    session: WebSession,
+    prompt: string,
+    mode: "initial" | "followup",
+    verify: boolean,
+  ): void {
+    session.status = "running";
+    session.aborted = false;
+    session.error = undefined;
+
+    session.emitEvent("user_message", {
+      turnIndex: session.userTurnCount,
+      text: prompt,
+    });
+
+    session.runPromise = (async () => {
+      try {
+        const result =
+          mode === "initial"
+            ? await session.runtime.run(prompt, { verify })
+            : await session.runtime.runFollowUp(prompt, { verify });
+
+        session.result = result;
+        if (session.aborted) {
+          session.status = "completed";
+          return;
+        }
+        session.status = "completed";
+
+        if (session.runtime.ledger.workbookMeta?.sheets) {
+          session.sheetMaps = session.runtime.ledger.workbookMeta.sheets;
+          session.sheets = session.sheetMaps.map((s) => s.name);
+        }
+
+        this.enrichHtmlDeliverablesWithTrace(session);
+
+        const usage = session.runtime.getEstimatedContextTokens();
+        const deliverables = this.listDeliverables(session.sessionId);
+
+        session.emitEvent("turn_complete", {
+          sessionId: session.sessionId,
+          turnIndex: session.userTurnCount,
+          answerText: result.finalText,
+          outputText: result.outputText,
+          auditTrailer: result.auditTrailer,
+          deliverables,
+          usage,
+        });
+
+        session.emitEvent("session_complete", {
+          sessionId: session.sessionId,
+          turnIndex: session.userTurnCount,
+          status: "completed",
+          answerText: result.finalText,
+          outputText: result.outputText,
+          auditTrailer: result.auditTrailer,
+          deliverables,
+          usage,
+        });
+      } catch (err) {
+        if (session.aborted) {
+          session.status = "completed";
+          return;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        session.error = msg;
+        session.status = "error";
+        session.emitEvent("session_error", {
+          sessionId: session.sessionId,
+          status: "error",
+          error: msg,
+        });
+      }
+    })();
+  }
+
+  async createSession(params: CreateWebSessionParams): Promise<{
+    sessionId: string;
+    status: WebSessionStatus;
+    workbookName: string;
+    sheets: string[];
+    sheetMaps: SheetMap[];
+    locale: PresenterLocale;
+  }> {
+    const sessionId = crypto.randomUUID();
+    const sessionDir = this.sessionStore.ensureSessionDir(sessionId);
+    const sourceDir = path.join(sessionDir, "source");
+    const deliverablesDir = path.join(sessionDir, "deliverables");
+    fs.mkdirSync(sourceDir, { recursive: true });
+    fs.mkdirSync(deliverablesDir, { recursive: true });
+
+    const workbookName = sanitizeWorkbookFilename(params.filename);
+    const workbookPath = path.join(sourceDir, workbookName);
+    fs.writeFileSync(workbookPath, params.content);
+
+    const { model, streamFn } = await this.resolveModelAndStream();
+    const locale = normalizeLocale(params.locale ?? this.options.locale);
+    const verify = Boolean(params.verify);
+    const thinkingLevel = params.thinkingLevel ?? this.options.thinkingLevel;
+
+    let sessionRef: WebSession | undefined;
+
+    const clarificationHandler = new InteractiveDeferredClarificationHandler({
+      timeoutMs: this.options.clarificationTimeoutMs ?? 300_000,
+      onPending: (deferred: ClarificationDeferred) => {
+        if (sessionRef) {
+          sessionRef.status = "clarification_pending";
+          sessionRef.emitEvent("clarification_requested", {
+            actor: "analyst",
+            toolCallId: deferred.toolCallId,
+            ambiguity_type: deferred.request.params.ambiguity_type,
+            summary_with_findings: deferred.request.params.summary_with_findings,
+            options: deferred.request.params.options,
+            default_option_id: deferred.request.params.default_option_id,
+          });
+        }
+      },
+    });
+
+    const runtime = new SheetLensRuntime({
+      sessionId,
+      sessionDir,
+      sessionStore: this.sessionStore,
+      persistSession: true,
+      workbookPath,
+      model,
+      streamFn,
+      thinkingLevel,
+      criticModel: this.options.criticModel,
+      criticStreamFn: this.options.criticStreamFn,
+      clarificationHandler,
+      maxTurns: this.options.maxTurns,
+      verify,
+      supervisorOptions: this.options.supervisorOptions,
+      onCriticEvent: (ev) => {
+        sessionRef?.handleAgentEvent("critic", ev);
+      },
+    });
 
     // Pre-inspect workbook via supervisor to populate initial sheets for the Web UI without mutating ledger.exploreCallCount.
     let sheets: string[] = [];
@@ -298,66 +650,25 @@ export class WebSessionManager {
       // Non-fatal if pre-inspection fails; the agent loop will surface any workbook error.
     }
 
-    const runPromise = (async () => {
-      try {
-        const result = await runtime.run(params.question, { verify });
-        if (sessionRef) {
-          sessionRef.result = result;
-          sessionRef.status = "completed";
-        }
-        // Enrich any generated html_report deliverable with the session trace replay.
-        for (const d of runtime.ledger.deliverables) {
-          if (d.format === "html_report" && d.artifact_path && fs.existsSync(d.artifact_path)) {
-            try {
-              const rawHtml = fs.readFileSync(d.artifact_path, "utf8");
-              const enriched = injectTraceReplayIntoHtml(rawHtml, traceEvents);
-              fs.writeFileSync(d.artifact_path, enriched, "utf8");
-            } catch {
-              // ignore non-fatal trace enrichment error
-            }
-          }
-        }
-        emitEvent("session_complete", {
-          sessionId,
-          status: "completed",
-          answerText: result.finalText,
-          outputText: result.outputText,
-          auditTrailer: result.auditTrailer,
-          deliverables: this.listDeliverables(sessionId),
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (sessionRef) {
-          sessionRef.error = msg;
-          sessionRef.status = "error";
-        }
-        emitEvent("session_error", {
-          sessionId,
-          status: "error",
-          error: msg,
-        });
-      }
-    })();
-
-    const session: WebSession = {
+    const session = this.wireSessionRuntime(runtime, clarificationHandler, {
       sessionId,
       sessionDir,
       workbookPath,
       workbookName,
+      title: params.question.trim().slice(0, 72) || workbookName,
       question: params.question,
       verify,
+      locale,
+      userTurnCount: 1,
       status: "running",
+      attachedExternal: false,
       sheets,
       sheetMaps,
-      runtime,
-      clarificationHandler,
-      events,
-      traceEvents,
-      subscribers,
-      runPromise,
-    };
+    });
     sessionRef = session;
     this.sessions.set(sessionId, session);
+
+    this.launchTurnExecution(session, params.question, "initial", verify);
 
     return {
       sessionId,
@@ -365,6 +676,385 @@ export class WebSessionManager {
       workbookName,
       sheets,
       sheetMaps,
+      locale,
+    };
+  }
+
+  /**
+   * Attaches an already-running `SheetLensRuntime` (e.g. from CLI REPL `/web`)
+   * directly into `WebSessionManager` without re-uploading the workbook or restarting DuckDB.
+   */
+  async attachRuntimeSession(
+    runtime: SheetLensRuntime,
+    meta: AttachRuntimeSessionMeta = {},
+  ): Promise<WebSession> {
+    const existing = this.sessions.get(runtime.sessionId);
+    if (existing) {
+      if (meta.lastResult) {
+        existing.result = meta.lastResult;
+      }
+      if (meta.locale) {
+        existing.locale = normalizeLocale(meta.locale);
+      }
+      if (meta.verify !== undefined) {
+        existing.verify = meta.verify;
+      }
+      return existing;
+    }
+
+    const sessionId = runtime.sessionId;
+    const sessionDir = runtime.sessionDir;
+    const workbookPath = runtime.workbookPath ?? "";
+    const workbookName =
+      meta.workbookName ??
+      runtime.ledger.workbookMeta?.workbook_name ??
+      (workbookPath ? path.basename(workbookPath) : "workbook.xlsx");
+    const locale = normalizeLocale(meta.locale ?? this.options.locale);
+    const persistedMeta =
+      runtime.sessionStore?.readMeta(sessionId) ??
+      this.sessionStore.readMeta(sessionId) ??
+      null;
+
+    let sheetMaps: SheetMap[] = runtime.ledger.workbookMeta?.sheets ?? [];
+    let sheets: string[] = sheetMaps.map((s) => s.name);
+
+    if (sheets.length === 0 && workbookPath && fs.existsSync(workbookPath)) {
+      try {
+        const insp = await runtime.supervisor.call<InspectWorkbookData>("inspect_workbook", {});
+        if (insp.status === "ok" && Array.isArray(insp.data?.sheets)) {
+          sheetMaps = insp.data.sheets;
+          sheets = insp.data.sheets.map((s) => s.name);
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    let sessionRef: WebSession | undefined;
+    const clarificationHandler =
+      runtime.clarificationHandler instanceof InteractiveDeferredClarificationHandler
+        ? runtime.clarificationHandler
+        : new InteractiveDeferredClarificationHandler({
+            timeoutMs: this.options.clarificationTimeoutMs ?? 300_000,
+            onPending: (deferred: ClarificationDeferred) => {
+              if (sessionRef) {
+                sessionRef.status = "clarification_pending";
+                sessionRef.emitEvent("clarification_requested", {
+                  actor: "analyst",
+                  toolCallId: deferred.toolCallId,
+                  ambiguity_type: deferred.request.params.ambiguity_type,
+                  summary_with_findings: deferred.request.params.summary_with_findings,
+                  options: deferred.request.params.options,
+                  default_option_id: deferred.request.params.default_option_id,
+                });
+              }
+            },
+          });
+
+    const userMsgCount = runtime.agent.state.messages.filter((m) => m.role === "user").length;
+    const userTurnCount = Math.max(1, persistedMeta?.turnCount ?? userMsgCount);
+    const title =
+      meta.title ??
+      persistedMeta?.title ??
+      meta.question ??
+      workbookName;
+    const question = meta.question ?? persistedMeta?.title ?? "";
+
+    const session = this.wireSessionRuntime(runtime, clarificationHandler, {
+      sessionId,
+      sessionDir,
+      workbookPath,
+      workbookName,
+      title,
+      question,
+      verify: meta.verify ?? persistedMeta?.verify ?? false,
+      locale,
+      userTurnCount,
+      status: "completed",
+      attachedExternal: true,
+      sheets,
+      sheetMaps,
+      result: meta.lastResult,
+    });
+    sessionRef = session;
+
+    // Emit a session_complete snapshot event so SSE subscribers see the attached state immediately
+    const auditTrailer = meta.lastResult?.auditTrailer ?? runtime.buildAuditTrailer();
+    const finalText = meta.lastResult?.finalText ?? "";
+    const outputText = meta.lastResult?.outputText ?? "";
+    session.emitEvent("session_complete", {
+      sessionId,
+      turnIndex: session.userTurnCount,
+      status: "completed",
+      answerText: finalText,
+      outputText,
+      auditTrailer,
+      deliverables: this.listDeliverables(sessionId),
+      usage: runtime.getEstimatedContextTokens(),
+    });
+
+    this.sessions.set(sessionId, session);
+    return session;
+  }
+
+  /**
+   * Lazily resumes a disk-persisted session into an active `WebSession` with a live
+   * `SheetLensRuntime` re-attaching `session.duckdb`.
+   */
+  async ensureActiveSession(sessionId: string): Promise<WebSession | undefined> {
+    const existing = this.sessions.get(sessionId);
+    if (existing) {
+      return existing;
+    }
+
+    let bundle: LoadedSessionBundle | null = null;
+    try {
+      bundle = this.sessionStore.loadSession(sessionId);
+    } catch {
+      return undefined;
+    }
+    if (!bundle || (!bundle.meta && !bundle.ledger)) {
+      return undefined;
+    }
+
+    const { model, streamFn } = await this.resolveModelAndStream();
+    const locale = normalizeLocale(this.options.locale);
+    const verify = bundle.meta?.verify ?? false;
+    const workbookPath = bundle.meta?.workbookPath ?? "";
+    const workbookName =
+      bundle.meta?.workbookName ??
+      bundle.ledger?.workbookMeta?.workbook_name ??
+      (workbookPath ? path.basename(workbookPath) : "workbook.xlsx");
+
+    let sessionRef: WebSession | undefined;
+    const clarificationHandler = new InteractiveDeferredClarificationHandler({
+      timeoutMs: this.options.clarificationTimeoutMs ?? 300_000,
+      onPending: (deferred: ClarificationDeferred) => {
+        if (sessionRef) {
+          sessionRef.status = "clarification_pending";
+          sessionRef.emitEvent("clarification_requested", {
+            actor: "analyst",
+            toolCallId: deferred.toolCallId,
+            ambiguity_type: deferred.request.params.ambiguity_type,
+            summary_with_findings: deferred.request.params.summary_with_findings,
+            options: deferred.request.params.options,
+            default_option_id: deferred.request.params.default_option_id,
+          });
+        }
+      },
+    });
+
+    const runtime = new SheetLensRuntime({
+      resumeFromSessionId: sessionId,
+      sessionStore: this.sessionStore,
+      workbookPath: workbookPath || undefined,
+      model,
+      streamFn,
+      thinkingLevel: this.options.thinkingLevel,
+      criticModel: this.options.criticModel,
+      criticStreamFn: this.options.criticStreamFn,
+      clarificationHandler,
+      maxTurns: this.options.maxTurns,
+      verify,
+      supervisorOptions: this.options.supervisorOptions,
+      onCriticEvent: (ev) => {
+        sessionRef?.handleAgentEvent("critic", ev);
+      },
+    });
+
+    const sheetMaps: SheetMap[] = runtime.ledger.workbookMeta?.sheets ?? [];
+    const sheets: string[] = sheetMaps.map((s) => s.name);
+
+    const session = this.wireSessionRuntime(runtime, clarificationHandler, {
+      sessionId: runtime.sessionId,
+      sessionDir: runtime.sessionDir,
+      workbookPath,
+      workbookName,
+      title: bundle.meta?.title ?? workbookName,
+      question: bundle.meta?.title ?? "",
+      verify,
+      locale,
+      userTurnCount: Math.max(1, bundle.meta?.turnCount ?? 1),
+      status: "completed",
+      attachedExternal: false,
+      sheets,
+      sheetMaps,
+    });
+    sessionRef = session;
+    this.sessions.set(session.sessionId, session);
+    return session;
+  }
+
+  /**
+   * Triggers a multi-turn follow-up on an existing or disk-persisted session
+   * via `runtime.runFollowUp(prompt, { verify })`.
+   */
+  async sendMessage(
+    sessionId: string,
+    params: SendWebSessionMessageParams,
+  ): Promise<{ statusCode: number; body: Record<string, unknown> }> {
+    const prompt = (params.prompt ?? "").trim();
+    if (!prompt) {
+      return {
+        statusCode: 400,
+        body: {
+          error: "Missing follow-up prompt",
+          code: ERROR_CODES.INVALID_PARAMS,
+        },
+      };
+    }
+
+    const session = await this.ensureActiveSession(sessionId);
+    if (!session) {
+      return {
+        statusCode: 404,
+        body: { error: "Session not found", code: "SESSION_NOT_FOUND" },
+      };
+    }
+
+    if (session.status === "running" || session.status === "clarification_pending") {
+      return {
+        statusCode: 409,
+        body: {
+          error: "A turn is currently running or awaiting clarification for this session",
+          code: "SESSION_BUSY",
+        },
+      };
+    }
+
+    session.userTurnCount += 1;
+    session.question = prompt;
+    if (params.verify !== undefined) {
+      session.verify = Boolean(params.verify);
+    }
+    if (params.locale) {
+      session.locale = normalizeLocale(params.locale);
+    }
+
+    this.launchTurnExecution(session, prompt, "followup", session.verify);
+
+    return {
+      statusCode: 200,
+      body: {
+        ok: true,
+        sessionId: session.sessionId,
+        status: session.status,
+        turnIndex: session.userTurnCount,
+        verify: session.verify,
+      },
+    };
+  }
+
+  /**
+   * Manually compacts the session context via `runtime.compact(focus?)`.
+   */
+  async compactSession(
+    sessionId: string,
+    focus?: string,
+  ): Promise<{ statusCode: number; body: Record<string, unknown> }> {
+    const session = await this.ensureActiveSession(sessionId);
+    if (!session) {
+      return {
+        statusCode: 404,
+        body: { error: "Session not found", code: "SESSION_NOT_FOUND" },
+      };
+    }
+
+    if (session.status === "running" || session.status === "clarification_pending") {
+      return {
+        statusCode: 409,
+        body: {
+          error: "Cannot compact while a turn is running",
+          code: "SESSION_BUSY",
+        },
+      };
+    }
+
+    const res = await session.runtime.compact(focus);
+    return {
+      statusCode: 200,
+      body: {
+        ok: true,
+        sessionId: session.sessionId,
+        tokensBefore: res.tokensBefore,
+        tokensAfter: res.tokensAfter,
+        preservedTables: res.preservedTables,
+        preservedQueries: res.preservedQueries,
+        thrashingGuarded: res.thrashingGuarded,
+      },
+    };
+  }
+
+  /**
+   * Aborts an in-flight turn cleanly via `runtime.abort()` without losing completed ledger state.
+   */
+  abortSession(sessionId: string): { statusCode: number; body: Record<string, unknown> } {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      const meta = this.sessionStore.readMeta(sessionId);
+      if (!meta) {
+        return {
+          statusCode: 404,
+          body: { error: "Session not found", code: "SESSION_NOT_FOUND" },
+        };
+      }
+      return {
+        statusCode: 200,
+        body: {
+          ok: true,
+          sessionId,
+          aborted: false,
+          status: meta.status,
+        },
+      };
+    }
+
+    const wasRunning =
+      session.status === "running" || session.status === "clarification_pending";
+    session.aborted = true;
+
+    const pending = session.clarificationHandler.currentPending;
+    if (pending) {
+      pending.reject(new Error("Turn aborted by user"));
+    }
+
+    session.runtime.abort();
+    session.status = "completed";
+
+    try {
+      this.sessionStore.saveLedger(session.sessionId, session.runtime.ledger);
+    } catch {
+      // non-fatal
+    }
+
+    if (wasRunning) {
+      const auditTrailer = session.runtime.buildAuditTrailer();
+      session.emitEvent("turn_aborted", {
+        sessionId: session.sessionId,
+        turnIndex: session.userTurnCount,
+      });
+      session.emitEvent("session_complete", {
+        sessionId: session.sessionId,
+        turnIndex: session.userTurnCount,
+        status: "completed",
+        aborted: true,
+        answerText: session.result?.finalText ?? "",
+        outputText: session.result?.outputText ?? "",
+        auditTrailer,
+        deliverables: this.listDeliverables(session.sessionId),
+      });
+    }
+
+    return {
+      statusCode: 200,
+      body: {
+        ok: true,
+        sessionId: session.sessionId,
+        aborted: wasRunning,
+        status: session.status,
+        preservedTables: session.runtime.ledger.activeTables.size,
+        preservedQueries: session.runtime.ledger.executedQueries.size,
+      },
     };
   }
 
@@ -408,29 +1098,11 @@ export class WebSessionManager {
     pending.resolve(optionId, note);
     session.status = "running";
 
-    const seq = session.events.length + 1;
-    const timestamp = new Date().toISOString();
-    const evt: WebSseEvent = {
-      seq,
-      event: "clarification_resolved",
-      timestamp,
-      data: {
-        seq,
-        type: "clarification_resolved",
-        timestamp,
-        toolCallId,
-        selected_option_id: optionId,
-        note,
-      },
-    };
-    session.events.push(evt);
-    for (const sub of [...session.subscribers]) {
-      try {
-        sub(evt);
-      } catch {
-        // ignore
-      }
-    }
+    session.emitEvent("clarification_resolved", {
+      toolCallId,
+      selected_option_id: optionId,
+      note,
+    });
 
     return {
       statusCode: 200,
@@ -448,7 +1120,7 @@ export class WebSessionManager {
     sessionId: string,
     params: { sheet: string; startRow: number; endRow: number },
   ): Promise<{ statusCode: number; body: ToolEnvelope<ViewportSliceData> | Record<string, unknown> }> {
-    const session = this.sessions.get(sessionId);
+    const session = await this.ensureActiveSession(sessionId);
     if (!session) {
       return {
         statusCode: 404,
@@ -483,14 +1155,15 @@ export class WebSessionManager {
     return { statusCode: 200, body: envelope };
   }
 
-  listDeliverables(sessionId: string): DeliverableEntry[] {
-    const session = this.sessions.get(sessionId);
-    if (!session) return [];
-
+  private listDeliverablesFromLedgerAndDir(
+    sessionId: string,
+    sessionDir: string,
+    ledger: SessionLedger | null,
+  ): DeliverableEntry[] {
     const entries: DeliverableEntry[] = [];
     const seenFiles = new Set<string>();
 
-    for (const d of session.runtime.ledger.deliverables) {
+    for (const d of ledger?.deliverables ?? []) {
       const filename = path.basename(d.artifact_path);
       seenFiles.add(filename);
       const companions = (d.artifacts ?? [])
@@ -512,7 +1185,7 @@ export class WebSessionManager {
       });
     }
 
-    const deliverablesDir = path.join(session.sessionDir, "deliverables");
+    const deliverablesDir = path.join(sessionDir, "deliverables");
     if (fs.existsSync(deliverablesDir)) {
       for (const file of fs.readdirSync(deliverablesDir)) {
         if (seenFiles.has(file)) continue;
@@ -544,6 +1217,28 @@ export class WebSessionManager {
     return entries;
   }
 
+  listDeliverables(sessionId: string): DeliverableEntry[] {
+    const session = this.sessions.get(sessionId);
+    if (session) {
+      return this.listDeliverablesFromLedgerAndDir(
+        sessionId,
+        session.sessionDir,
+        session.runtime.ledger,
+      );
+    }
+    try {
+      const bundle = this.sessionStore.loadSession(sessionId);
+      if (!bundle) return [];
+      return this.listDeliverablesFromLedgerAndDir(
+        sessionId,
+        bundle.sessionDir,
+        bundle.ledger,
+      );
+    } catch {
+      return [];
+    }
+  }
+
   resolveDeliverableFile(
     sessionId: string,
     rawFilename: string,
@@ -551,7 +1246,16 @@ export class WebSessionManager {
     | { ok: true; filePath: string; filename: string; contentType: string }
     | { ok: false; statusCode: number; error: string } {
     const session = this.sessions.get(sessionId);
-    if (!session) {
+    let sessionDir = session?.sessionDir;
+    if (!sessionDir) {
+      try {
+        const bundle = this.sessionStore.loadSession(sessionId);
+        if (bundle) sessionDir = bundle.sessionDir;
+      } catch {
+        // invalid sessionId
+      }
+    }
+    if (!sessionDir) {
       return { ok: false, statusCode: 404, error: "Session not found" };
     }
 
@@ -573,7 +1277,7 @@ export class WebSessionManager {
       return { ok: false, statusCode: 403, error: "Path traversal or invalid filename forbidden" };
     }
 
-    const deliverablesDir = path.resolve(session.sessionDir, "deliverables");
+    const deliverablesDir = path.resolve(sessionDir, "deliverables");
     const targetPath = path.resolve(deliverablesDir, decoded);
     if (!targetPath.startsWith(deliverablesDir + path.sep)) {
       return { ok: false, statusCode: 403, error: "Path traversal outside deliverables directory forbidden" };
@@ -605,26 +1309,17 @@ export class WebSessionManager {
     };
   }
 
-  getSessionSnapshot(sessionId: string): Record<string, unknown> | undefined {
-    const session = this.sessions.get(sessionId);
-    if (!session) return undefined;
-
-    const pending = session.clarificationHandler.currentPending;
-    const pendingClarification: PendingClarificationView | null = pending
-      ? {
-          toolCallId: pending.toolCallId,
-          ambiguity_type: pending.request.params.ambiguity_type,
-          summary_with_findings: pending.request.params.summary_with_findings,
-          options: pending.request.params.options,
-          default_option_id: pending.request.params.default_option_id,
-        }
-      : null;
-
-    const auditTrailer: MechanicalAuditTrailer =
-      session.result?.auditTrailer ?? session.runtime.buildAuditTrailer();
-
+  private buildLedgerView(ledger: SessionLedger): {
+    exploreCallCount: number;
+    currentPlan: PlanSnapshot | null;
+    tables: Record<string, unknown>;
+    queries: Record<string, unknown>;
+    clarifications: unknown[];
+    criticVerdicts: CriticVerdictRecord[];
+    criticUnresolvedConflict: boolean;
+  } {
     const queries: Record<string, unknown> = {};
-    for (const [qid, q] of session.runtime.ledger.executedQueries.entries()) {
+    for (const [qid, q] of ledger.executedQueries.entries()) {
       queries[qid] = {
         query_id: q.query_id,
         sql: q.sql,
@@ -638,7 +1333,7 @@ export class WebSessionManager {
     }
 
     const tables: Record<string, unknown> = {};
-    for (const [tid, t] of session.runtime.ledger.activeTables.entries()) {
+    for (const [tid, t] of ledger.activeTables.entries()) {
       tables[tid] = {
         table_id: t.table_id,
         sheet: t.sheet,
@@ -655,27 +1350,136 @@ export class WebSessionManager {
     }
 
     return {
-      sessionId: session.sessionId,
-      status: session.status,
-      workbookName: session.workbookName,
-      question: session.question,
-      verify: session.verify,
-      sheets: session.runtime.ledger.workbookMeta?.sheets.map((s) => s.name) ?? session.sheets,
-      sheetMaps: session.runtime.ledger.workbookMeta?.sheets ?? session.sheetMaps,
-      answerText: session.result?.finalText ?? "",
-      outputText: session.result?.outputText ?? "",
+      exploreCallCount: ledger.exploreCallCount,
+      currentPlan: ledger.currentPlan,
+      tables,
+      queries,
+      clarifications: ledger.clarifications,
+      criticVerdicts: ledger.criticVerdicts,
+      criticUnresolvedConflict: ledger.criticUnresolvedConflict,
+    };
+  }
+
+  getSessionSnapshot(sessionId: string): Record<string, unknown> | undefined {
+    const session = this.sessions.get(sessionId);
+    if (session) {
+      const pending = session.clarificationHandler.currentPending;
+      const pendingClarification: PendingClarificationView | null = pending
+        ? {
+            toolCallId: pending.toolCallId,
+            ambiguity_type: pending.request.params.ambiguity_type,
+            summary_with_findings: pending.request.params.summary_with_findings,
+            options: pending.request.params.options,
+            default_option_id: pending.request.params.default_option_id,
+          }
+        : null;
+
+      const auditTrailer: MechanicalAuditTrailer =
+        session.result?.auditTrailer ?? session.runtime.buildAuditTrailer();
+
+      const persistedMeta =
+        this.sessionStore.readMeta(sessionId) ??
+        session.runtime.sessionStore?.readMeta(sessionId) ??
+        null;
+      const turnCount = Math.max(
+        session.userTurnCount,
+        persistedMeta?.turnCount ?? 0,
+        1,
+      );
+
+      return {
+        sessionId: session.sessionId,
+        title: session.title,
+        status: session.status,
+        workbookName: session.workbookName,
+        question: session.question,
+        verify: session.verify,
+        locale: session.locale,
+        turnCount,
+        currentPlan: session.runtime.ledger.currentPlan,
+        thinking: session.thinkingState,
+        sheets: session.runtime.ledger.workbookMeta?.sheets.map((s) => s.name) ?? session.sheets,
+        sheetMaps: session.runtime.ledger.workbookMeta?.sheets ?? session.sheetMaps,
+        answerText: session.result?.finalText ?? "",
+        outputText: session.result?.outputText ?? "",
+        auditTrailer,
+        ledger: this.buildLedgerView(session.runtime.ledger),
+        deliverables: this.listDeliverables(session.sessionId),
+        pendingClarification,
+        error: session.error ?? null,
+      };
+    }
+
+    // Fallback to disk-persisted bundle in SessionStore
+    let bundle: LoadedSessionBundle | null = null;
+    try {
+      bundle = this.sessionStore.loadSession(sessionId);
+    } catch {
+      return undefined;
+    }
+    if (!bundle || (!bundle.meta && !bundle.ledger)) {
+      return undefined;
+    }
+
+    const ledger = bundle.ledger;
+    const auditTrailer = ledger ? ledger.buildMechanicalAuditTrailer() : null;
+    const locale = normalizeLocale(this.options.locale);
+
+    let lastAnswerText = "";
+    let lastThinkingText = "";
+    for (const rec of bundle.rollout) {
+      if (rec.type === "assistant_message") {
+        if (typeof rec.payload.text === "string" && rec.payload.text.trim()) {
+          lastAnswerText = rec.payload.text.trim();
+        }
+        if (typeof rec.payload.thinking === "string" && rec.payload.thinking.trim()) {
+          lastThinkingText = rec.payload.thinking.trim();
+        }
+      }
+    }
+
+    return {
+      sessionId: bundle.sessionId,
+      title: bundle.meta?.title ?? bundle.meta?.workbookName ?? bundle.sessionId,
+      status: bundle.meta?.status ?? "completed",
+      workbookName:
+        bundle.meta?.workbookName ??
+        ledger?.workbookMeta?.workbook_name ??
+        (bundle.meta?.workbookPath ? path.basename(bundle.meta.workbookPath) : ""),
+      question: bundle.meta?.title ?? "",
+      verify: bundle.meta?.verify ?? false,
+      locale,
+      turnCount: Math.max(1, bundle.meta?.turnCount ?? 1),
+      currentPlan: ledger?.currentPlan ?? null,
+      thinking: {
+        level: "auto",
+        active: false,
+        actor: lastThinkingText ? "analyst" : null,
+        fullThinking: lastThinkingText,
+      } satisfies WebThinkingState,
+      sheets: ledger?.workbookMeta?.sheets.map((s) => s.name) ?? [],
+      sheetMaps: ledger?.workbookMeta?.sheets ?? [],
+      answerText: lastAnswerText,
+      outputText: lastAnswerText,
       auditTrailer,
-      ledger: {
-        exploreCallCount: session.runtime.ledger.exploreCallCount,
-        tables,
-        queries,
-        clarifications: session.runtime.ledger.clarifications,
-        criticVerdicts: session.runtime.ledger.criticVerdicts,
-        criticUnresolvedConflict: session.runtime.ledger.criticUnresolvedConflict,
-      },
-      deliverables: this.listDeliverables(session.sessionId),
-      pendingClarification,
-      error: session.error ?? null,
+      ledger: ledger
+        ? this.buildLedgerView(ledger)
+        : {
+            exploreCallCount: 0,
+            currentPlan: null,
+            tables: {},
+            queries: {},
+            clarifications: [],
+            criticVerdicts: [],
+            criticUnresolvedConflict: false,
+          },
+      deliverables: this.listDeliverablesFromLedgerAndDir(
+        bundle.sessionId,
+        bundle.sessionDir,
+        ledger,
+      ),
+      pendingClarification: null,
+      error: null,
     };
   }
 
@@ -687,9 +1491,11 @@ export class WebSessionManager {
       if (pending) {
         pending.reject(new Error("Server shutting down"));
       }
-      s.runtime.abort();
       s.subscribers.clear();
-      await s.runtime.close().catch(() => {});
+      if (!s.attachedExternal) {
+        s.runtime.abort();
+        await s.runtime.close().catch(() => {});
+      }
     }
     if (this.ownsSessionsDir) {
       try {

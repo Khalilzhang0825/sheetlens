@@ -1,27 +1,87 @@
+import type { PresenterLocale } from "../runtime/presenter.js";
+import type { ThinkingLevelOption } from "../runtime/sheetlens-runtime.js";
+
 export type CliMode = "interactive" | "eval";
 
 export interface CliOptions {
   workbookPath: string;
   question: string;
   outDir?: string;
+  sessionsDir?: string;
   verify: boolean;
   mode: CliMode;
   provider?: string;
   model?: string;
   maxTurns: number;
+  thinkingLevel?: ThinkingLevelOption;
+  locale?: PresenterLocale;
   traceReplay?: boolean;
   exportHtmlTrace?: string;
 }
 
+export interface CliReplOptions {
+  workbookPath?: string;
+  outDir?: string;
+  sessionsDir?: string;
+  verify: boolean;
+  mode: CliMode;
+  provider?: string;
+  model?: string;
+  maxTurns: number;
+  thinkingLevel?: ThinkingLevelOption;
+  locale: PresenterLocale;
+  resume?: string | boolean;
+  continueSession?: boolean;
+  initialQuestion?: string;
+}
+
 export type ParseCliResult =
   | { kind: "help"; helpText: string }
-  | { kind: "run"; options: CliOptions };
+  | { kind: "run"; options: CliOptions }
+  | { kind: "repl"; options: CliReplOptions };
 
 export class CliUsageError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "CliUsageError";
   }
+}
+
+const VALID_THINKING_LEVELS = new Set<ThinkingLevelOption>([
+  "auto",
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+]);
+
+function parseThinkingLevel(raw: string): ThinkingLevelOption {
+  const lower = raw.trim().toLowerCase() as ThinkingLevelOption;
+  if (!VALID_THINKING_LEVELS.has(lower)) {
+    throw new CliUsageError(
+      `Invalid --thinking '${raw}' (expected one of: auto, off, minimal, low, medium, high, xhigh)`,
+    );
+  }
+  return lower;
+}
+
+function parseLocale(raw: string): PresenterLocale {
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === "zh-cn" || lower === "zh") {
+    return "zh-CN";
+  }
+  if (lower === "en-us" || lower === "en") {
+    return "en-US";
+  }
+  throw new CliUsageError(`Invalid --locale '${raw}' (expected 'zh-CN' or 'en-US')`);
+}
+
+function looksLikeWorkbookPath(token: string): boolean {
+  const lower = token.toLowerCase();
+  return lower.endsWith(".xlsx") || lower.endsWith(".xlsm") || lower.endsWith(".csv");
 }
 
 export function formatCliHelp(): string {
@@ -31,11 +91,18 @@ export function formatCliHelp(): string {
     "Usage:",
     "  npm run cli -- --workbook <file.xlsx|file.csv> --question <text> [options]",
     "  npm run cli -- <file.xlsx|file.csv> <question> [options]",
+    "  npm run cli -- [file.xlsx|file.csv] [--repl] [--resume [id]] [--continue]",
     "",
     "Options:",
     "  -w, --workbook <path>       Input .xlsx/.xlsm/.csv workbook path",
-    "  -q, --question <text>       Investigation or analytical question",
+    "  -q, --question <text>       Investigation or analytical question (omit for interactive REPL)",
     "  -o, --out, --output-dir <d> Session & deliverables output directory",
+    "      --sessions-dir <dir>    Persistent sessions root directory (default: .sheetlens/sessions)",
+    "      --repl                  Start interactive multi-turn CLI REPL",
+    "      --resume [id]           Resume a saved session by ID (or list/resume latest)",
+    "      --continue              Continue the most recent saved session",
+    "      --thinking <level>      Reasoning level: auto | off | minimal | low | medium | high | xhigh",
+    "      --locale <zh-CN|en-US>  Semantic presenter locale (default: zh-CN)",
     "      --verify                Enable Independent Critic verification (--verify mode)",
     "      --mode <mode>           Clarification mode: interactive (default) | eval",
     "  -p, --provider <id>         LLM provider id (e.g. anthropic, openai, google)",
@@ -57,8 +124,10 @@ function readNextValue(argv: string[], index: number, flag: string): string {
 
 export function parseCliArgs(argv: string[]): ParseCliResult {
   let workbookPath: string | undefined;
+  let usedWorkbookFlag = false;
   let question: string | undefined;
   let outDir: string | undefined;
+  let sessionsDir: string | undefined;
   let verify = false;
   let mode: CliMode = "interactive";
   let provider: string | undefined;
@@ -66,6 +135,11 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
   let maxTurns = 15;
   let traceReplay = false;
   let exportHtmlTrace: string | undefined;
+  let repl = false;
+  let thinkingLevel: ThinkingLevelOption | undefined;
+  let locale: PresenterLocale | undefined;
+  let resume: string | boolean | undefined;
+  let continueSession = false;
   const positionals: string[] = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -75,6 +149,56 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
     }
     if (arg === "--verify") {
       verify = true;
+      continue;
+    }
+    if (arg === "--repl") {
+      repl = true;
+      continue;
+    }
+    if (arg === "--continue") {
+      continueSession = true;
+      continue;
+    }
+    if (arg === "--resume") {
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith("-") && !looksLikeWorkbookPath(next)) {
+        resume = next;
+        i += 1;
+      } else {
+        resume = true;
+      }
+      continue;
+    }
+    if (arg.startsWith("--resume=")) {
+      const val = arg.slice("--resume=".length).trim();
+      resume = val.length > 0 ? val : true;
+      continue;
+    }
+    if (arg === "--thinking") {
+      thinkingLevel = parseThinkingLevel(readNextValue(argv, i, arg));
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--thinking=")) {
+      thinkingLevel = parseThinkingLevel(arg.slice("--thinking=".length));
+      continue;
+    }
+    if (arg === "--locale") {
+      locale = parseLocale(readNextValue(argv, i, arg));
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--locale=")) {
+      locale = parseLocale(arg.slice("--locale=".length));
+      continue;
+    }
+    if (arg === "--sessions-dir") {
+      sessionsDir = readNextValue(argv, i, arg);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--sessions-dir=")) {
+      sessionsDir = arg.slice("--sessions-dir=".length);
       continue;
     }
     if (arg === "--trace-replay") {
@@ -94,11 +218,13 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
     }
     if (arg === "-w" || arg === "--workbook") {
       workbookPath = readNextValue(argv, i, arg);
+      usedWorkbookFlag = true;
       i += 1;
       continue;
     }
     if (arg.startsWith("--workbook=")) {
       workbookPath = arg.slice("--workbook=".length);
+      usedWorkbookFlag = true;
       continue;
     }
     if (arg === "-q" || arg === "--question") {
@@ -190,24 +316,79 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
     question = positionals.join(" ");
   }
 
-  if (!workbookPath || workbookPath.trim().length === 0) {
-    throw new CliUsageError("Missing required --workbook <path>");
+  const hasQuestion = Boolean(question && question.trim().length > 0);
+  const hasWorkbook = Boolean(workbookPath && workbookPath.trim().length > 0);
+
+  if (repl || (!hasQuestion && (continueSession || resume !== undefined))) {
+    return {
+      kind: "repl",
+      options: {
+        ...(hasWorkbook ? { workbookPath } : {}),
+        ...(outDir ? { outDir } : {}),
+        ...(sessionsDir ? { sessionsDir } : {}),
+        verify,
+        mode,
+        ...(provider ? { provider } : {}),
+        ...(model ? { model } : {}),
+        maxTurns,
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        locale: locale ?? "zh-CN",
+        ...(resume !== undefined ? { resume } : {}),
+        ...(continueSession ? { continueSession: true } : {}),
+        ...(hasQuestion ? { initialQuestion: question } : {}),
+      },
+    };
   }
-  if (!question || question.trim().length === 0) {
-    throw new CliUsageError("Missing required --question <text>");
+
+  if (!hasQuestion) {
+    if (mode === "eval") {
+      throw new CliUsageError("Missing required --question <text> in --mode eval");
+    }
+    if (
+      usedWorkbookFlag &&
+      !thinkingLevel &&
+      !locale &&
+      !sessionsDir
+    ) {
+      throw new CliUsageError(
+        "Missing required --question <text> (or pass --repl / positional <workbook> for interactive REPL)",
+      );
+    }
+    return {
+      kind: "repl",
+      options: {
+        ...(hasWorkbook ? { workbookPath } : {}),
+        ...(outDir ? { outDir } : {}),
+        ...(sessionsDir ? { sessionsDir } : {}),
+        verify,
+        mode,
+        ...(provider ? { provider } : {}),
+        ...(model ? { model } : {}),
+        maxTurns,
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        locale: locale ?? "zh-CN",
+      },
+    };
+  }
+
+  if (!hasWorkbook) {
+    throw new CliUsageError("Missing required --workbook <path>");
   }
 
   return {
     kind: "run",
     options: {
-      workbookPath,
-      question,
+      workbookPath: workbookPath!,
+      question: question!,
       outDir,
+      ...(sessionsDir ? { sessionsDir } : {}),
       verify,
       mode,
       provider,
       model,
       maxTurns,
+      ...(thinkingLevel ? { thinkingLevel } : {}),
+      ...(locale ? { locale } : {}),
       ...(traceReplay ? { traceReplay: true } : {}),
       ...(exportHtmlTrace ? { exportHtmlTrace } : {}),
     },

@@ -14,4 +14,8 @@ export * from "./runtime/sheetlens-runtime.js";
 export * from "./cli/args.js";
 export * from "./cli/readline-clarifier.js";
 export * from "./cli/model-resolver.js";
+export * from "./cli/repl.js";
 export * from "./cli/runner.js";
+export * from "./web/trace-replay.js";
+export * from "./web/session-manager.js";
+export * from "./web/server.js";

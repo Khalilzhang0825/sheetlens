@@ -1,5 +1,6 @@
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
 import type { GateTrapItem, ToolEnvelope } from "../contracts.js";
+import { extractStreamDelta, type StreamDelta } from "../runtime/events.js";
 import type { MechanicalAuditTrailer } from "../runtime/ledger.js";
 import type { SheetLensRunResult } from "../runtime/sheetlens-runtime.js";
 
@@ -41,19 +42,28 @@ export function extractEnvelopeFromToolResult(result: unknown): ToolEnvelope<any
   return undefined;
 }
 
+/**
+ * Strictly separates Pi 1.7.0 `thinking_*` and `text_*` AssistantMessageEvents
+ * by delegating to `extractStreamDelta`.
+ */
+export function extractMessageUpdateFromEvent(event: AgentEvent): StreamDelta | null {
+  return extractStreamDelta(event);
+}
+
+/**
+ * Backward-compatible text delta extractor that strictly filters out
+ * `thinking_start`, `thinking_delta`, and `thinking_end` events so reasoning
+ * tokens NEVER leak into `message_update` text deltas.
+ */
 export function extractTextDeltaFromEvent(event: AgentEvent): { delta: string; fullText: string } | null {
-  if (event.type !== "message_update") return null;
-  const ame = (event as any).assistantMessageEvent;
-  const delta = typeof ame?.delta === "string" ? ame.delta : "";
-  const msg = (event as any).message;
-  let fullText = "";
-  if (msg && Array.isArray(msg.content)) {
-    fullText = msg.content
-      .filter((b: any) => b && b.type === "text" && typeof b.text === "string")
-      .map((b: any) => b.text)
-      .join("\n");
+  const delta = extractStreamDelta(event);
+  if (!delta || delta.kind !== "text") {
+    return null;
   }
-  return { delta, fullText };
+  return {
+    delta: delta.delta,
+    fullText: delta.fullText,
+  };
 }
 
 export function appendAgentEventToTrace(
@@ -69,6 +79,21 @@ export function appendAgentEventToTrace(
       const item: TraceReplayEvent = { seq, timestamp, actor, type: "turn_start" };
       trace.push(item);
       return item;
+    }
+    case "message_update": {
+      const upd = extractMessageUpdateFromEvent(event);
+      if (upd && upd.kind === "thinking" && upd.isDone && upd.fullThinking.trim().length > 0) {
+        const item: TraceReplayEvent = {
+          seq,
+          timestamp,
+          actor,
+          type: "thinking",
+          text: upd.fullThinking.trim(),
+        };
+        trace.push(item);
+        return item;
+      }
+      return null;
     }
     case "tool_execution_start": {
       const item: TraceReplayEvent = {
@@ -105,6 +130,31 @@ export function appendAgentEventToTrace(
       const msg = (event as any).message;
       let text: string | undefined;
       if (msg && Array.isArray(msg.content)) {
+        const thinkingText = msg.content
+          .filter((b: any) => b && b.type === "thinking" && typeof b.thinking === "string")
+          .map((b: any) => b.thinking)
+          .join("\n")
+          .trim();
+        if (thinkingText.length > 0) {
+          let recordedInTurn = false;
+          for (let i = trace.length - 1; i >= 0; i--) {
+            if (trace[i].actor === actor && trace[i].type === "turn_start") break;
+            if (trace[i].actor === actor && trace[i].type === "thinking" && trace[i].text === thinkingText) {
+              recordedInTurn = true;
+              break;
+            }
+          }
+          if (!recordedInTurn) {
+            trace.push({
+              seq: trace.length + 1,
+              timestamp,
+              actor,
+              type: "thinking",
+              text: thinkingText,
+            });
+          }
+        }
+
         const joined = msg.content
           .filter((b: any) => b && b.type === "text" && typeof b.text === "string")
           .map((b: any) => b.text)
@@ -114,7 +164,7 @@ export function appendAgentEventToTrace(
           text = joined;
         }
       }
-      const item: TraceReplayEvent = { seq, timestamp, actor, type: "turn_end", text };
+      const item: TraceReplayEvent = { seq: trace.length + 1, timestamp, actor, type: "turn_end", text };
       trace.push(item);
       return item;
     }
@@ -239,7 +289,12 @@ export function renderTraceReplaySectionHtml(traceEvents: readonly TraceReplayEv
   let stepNum = 0;
 
   for (const ev of traceEvents) {
-    if (ev.type === "tool_execution_start" || ev.type === "tool_execution_end" || (ev.type === "turn_end" && ev.text)) {
+    if (
+      ev.type === "tool_execution_start" ||
+      ev.type === "tool_execution_end" ||
+      (ev.type === "thinking" && ev.text) ||
+      (ev.type === "turn_end" && ev.text)
+    ) {
       stepNum += 1;
       const actorBadge = `<span class="sl-tag">${escapeHtml(ev.actor.toUpperCase())}</span>`;
       const typeLabel =
@@ -247,7 +302,9 @@ export function renderTraceReplaySectionHtml(traceEvents: readonly TraceReplayEv
           ? `Tool Call -> ${ev.toolName ?? "tool"}`
           : ev.type === "tool_execution_end"
             ? `Tool Result <- ${ev.toolName ?? "tool"} [${ev.status ?? "ok"}]${ev.durationMs !== undefined ? ` (${ev.durationMs}ms)` : ""}`
-            : `Assistant Turn Output`;
+            : ev.type === "thinking"
+              ? `Thinking Process${ev.durationMs !== undefined ? ` (${ev.durationMs}ms)` : ""}`
+              : `Assistant Turn Output`;
 
       const bodyParts: string[] = [];
       if (ev.args !== undefined) {
@@ -267,11 +324,17 @@ export function renderTraceReplaySectionHtml(traceEvents: readonly TraceReplayEv
         );
       }
       if (ev.text) {
-        bodyParts.push(`<div style="margin-top:8px;"><strong>Message:</strong><p>${escapeHtml(ev.text)}</p></div>`);
+        if (ev.type === "thinking") {
+          bodyParts.push(
+            `<div class="sl-trace-thinking" style="margin-top:8px;"><strong>Reasoning / Thinking:</strong><pre class="sl-trace-pre">${escapeHtml(ev.text)}</pre></div>`,
+          );
+        } else {
+          bodyParts.push(`<div style="margin-top:8px;"><strong>Message:</strong><p>${escapeHtml(ev.text)}</p></div>`);
+        }
       }
 
       itemsHtml.push(
-        `<details class="sl-trace-item" data-trace-step="${stepNum}" data-trace-type="${escapeHtml(ev.type)}" data-tool-name="${escapeHtml(ev.toolName ?? "")}">` +
+        `<details class="sl-trace-item${ev.type === "thinking" ? " sl-trace-thinking-item" : ""}" data-trace-step="${stepNum}" data-trace-type="${escapeHtml(ev.type)}" data-tool-name="${escapeHtml(ev.toolName ?? "")}">` +
           `<summary><span>#${stepNum} ${actorBadge} ${escapeHtml(typeLabel)}</span><span class="sl-tag">${escapeHtml(ev.timestamp)}</span></summary>` +
           `<div class="sl-trace-item-body">${bodyParts.join("")}</div>` +
           `</details>`,
