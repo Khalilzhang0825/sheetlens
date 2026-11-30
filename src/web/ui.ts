@@ -406,6 +406,8 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   align-items: center;
   gap: 6px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .btn-ghost:hover { background: var(--stone); color: var(--ink); }
 .btn-ghost.active { background: var(--pine-tint); color: var(--pine); border-color: var(--pine-border); }
@@ -413,19 +415,26 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
 /* Active Conversation Header */
 .chat-head {
   height: 50px;
-  padding: 0 22px;
+  padding: 0 18px;
   border-bottom: 1px solid var(--hairline);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-shrink: 0;
 }
 .chat-head-left {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-width: 0;
+  flex: 1;
+}
+.chat-head-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 .chat-title {
   font-size: 13.5px;
@@ -434,6 +443,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 60px;
 }
 .file-pill {
   font-family: var(--font-mono);
@@ -443,6 +453,10 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   padding: 2px 8px;
   border-radius: 6px;
   white-space: nowrap;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
 }
 .status-dot {
   width: 7px; height: 7px;
@@ -521,43 +535,167 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   white-space: pre-wrap;
 }
 
-/* Reasoning & Tool Hairline Rail */
-.thought-block {
+/* Reasoning & Tool Collapsible Hairline Rails */
+.thought-block, .steps-block {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  border: 1px solid var(--hairline);
+  border-radius: 11px;
+  background: rgba(242, 240, 232, 0.42);
+  padding: 4px 10px;
 }
-.thought-toggle {
-  display: inline-flex;
+.thought-toggle, .steps-toggle {
+  display: flex;
   align-items: center;
-  gap: 7px;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
   background: transparent;
   border: none;
-  padding: 3px 0;
-  color: var(--muted);
+  padding: 4px 2px;
+  color: var(--ink-secondary);
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  align-self: flex-start;
+  text-align: left;
 }
-.thought-toggle:hover { color: var(--ink); }
-.thought-toggle .chev { transition: transform 180ms var(--ease-out); }
-.thought-toggle.open .chev { transform: rotate(90deg); }
+.thought-toggle:hover, .steps-toggle:hover { color: var(--ink); }
+.toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.toggle-label-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.toggle-hint {
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(22, 22, 21, 0.045);
+}
+.thought-toggle .chev, .steps-toggle .chev { transition: transform 180ms var(--ease-out); flex-shrink: 0; }
+.thought-toggle.open .chev, .steps-toggle.open .chev { transform: rotate(90deg); }
 .thought-body {
-  margin-left: 6px;
-  padding: 4px 0 6px 15px;
+  margin: 2px 0 6px 6px;
+  padding: 6px 10px 6px 14px;
   border-left: 1.5px solid var(--hairline-strong);
   font-size: 12.5px;
-  line-height: 1.7;
+  line-height: 1.68;
   color: var(--ink-secondary);
   white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 190px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.thought-block.user-expanded .thought-body {
+  max-height: 360px;
+}
+.steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0 6px;
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.steps-block.user-expanded .steps-list {
+  max-height: 440px;
+}
+.turn-note {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+  padding: 4px 10px 4px 15px;
+  border-left: 1.5px solid var(--hairline);
+  margin: 2px 0 4px 6px;
+}
+
+/* Status / Turn-Cap / Critic / Error Banners */
+.status-banner {
+  border-radius: 12px;
+  padding: 12px 15px;
+  font-size: 13px;
+  line-height: 1.6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.status-banner.warn {
+  background: var(--amber-bg);
+  border: 1px solid var(--amber-border);
+  color: var(--ink);
+}
+.status-banner.err {
+  background: var(--crimson-bg);
+  border: 1px solid rgba(184, 50, 39, 0.25);
+  color: var(--crimson);
+}
+.status-banner.ok {
+  background: var(--pine-tint);
+  border: 1px solid var(--pine-border);
+  color: var(--pine);
+}
+.status-banner-title {
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.status-banner.warn .status-banner-title { color: var(--amber); }
+.status-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Floating Jump-to-Bottom Pill when scrolled up */
+.jump-bottom-btn {
+  position: absolute;
+  left: 50%;
+  bottom: 94px;
+  transform: translateX(-50%) translateY(8px);
+  z-index: 10;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  box-shadow: 0 4px 14px rgba(22, 22, 21, 0.10);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease, transform 180ms var(--ease-out);
+}
+.jump-bottom-btn.visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0);
+}
+.jump-bottom-btn:hover {
+  border-color: var(--pine-border);
+  color: var(--pine);
 }
 
 /* Quiet Semantic Tool Step */
 .tool-step {
-  border-radius: 9px;
-  padding: 7px 10px;
-  margin-left: -10px;
+  border-radius: 8px;
+  padding: 6px 8px;
   cursor: pointer;
   transition: background 140ms ease;
 }
@@ -856,7 +994,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 10px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 .sheet-select {
   border: 1px solid var(--hairline-strong);
@@ -865,6 +1003,8 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   font-size: 12.5px;
   background: var(--paper);
   color: var(--ink);
+  max-width: 190px;
+  min-width: 80px;
 }
 .legend-strip {
   display: flex;
@@ -1077,7 +1217,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
         <span class="chat-title" id="chat-title">SheetLens</span>
         <span class="file-pill" id="chat-file-pill"></span>
       </div>
-      <div style="display:flex;align-items:center;gap:6px;">
+      <div class="chat-head-right">
         <button class="btn-ghost pressable" id="header-verify-btn" type="button">
           <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z"/><path d="M9 12l2 2 4-4"/></svg>
           <span data-i18n="criticShort">Critic 复核</span>
@@ -1115,6 +1255,12 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       </div>
     </div>
 
+    <!-- Floating Jump-to-Bottom Pill -->
+    <button type="button" class="jump-bottom-btn pressable" id="jump-bottom-btn">
+      <svg class="ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
+      <span data-i18n="jumpBottom">回到底部</span>
+    </button>
+
     <!-- Multi-turn Follow-up Composer -->
     <div class="composer-wrap" id="composer-wrap" style="display:none;">
       <form class="composer" id="followup-form">
@@ -1144,11 +1290,11 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       <!-- Tab 1: Read-Only Spreadsheet Viewport -->
       <div id="tab-sheet">
         <div class="sheet-toolbar">
-          <div style="display:flex;align-items:center;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;">
             <select class="sheet-select" id="sheet-select"></select>
-            <span style="font-size:11.5px;color:var(--muted);" id="sheet-range-label"></span>
+            <span style="font-size:11.5px;color:var(--muted);white-space:nowrap;" id="sheet-range-label"></span>
           </div>
-          <div style="display:flex;gap:5px;">
+          <div style="display:flex;gap:4px;flex-shrink:0;">
             <button class="btn-ghost pressable" id="prev-page-btn" type="button" data-i18n="prevPage">上一页</button>
             <button class="btn-ghost pressable" id="next-page-btn" type="button" data-i18n="nextPage">下一页</button>
           </div>
@@ -1219,6 +1365,21 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       emptySql: "执行只读 DuckDB 查询后，这里将展示规范表与 SQL 溯源。",
       thinkingActive: "正在深度思考…",
       thinkingDone: "深度思考过程",
+      expand: "展开",
+      collapse: "收起",
+      jumpBottom: "回到底部",
+      stepsRunning: "正在取证",
+      stepsDone: "已完成取证步骤",
+      stepsPaused: "调查暂挂",
+      stepProgress: "第 {step}/{max} 步",
+      maxTurnsTitle: "已达到单次最大推理步数上限（{used}/{max} 步），调查已安全暂挂",
+      maxTurnsBody: "此前生成的规范表与只读 SQL 查询均已完整保留在当前 DuckDB 会话中。点击下方按钮可直接续接并输出最终完整结论。",
+      continueInvestigate: "继续完成分析",
+      continuePrompt: "请基于当前会话中已完成的规范表与 SQL 查询结果，继续未完成步骤并给出最终完整汇总结论（如已足够请直接汇总，引用 [q_xx]）。",
+      retryBtn: "重试当前问题",
+      sseDisconnected: "实时事件流连接中断，正在尝试重新连接…",
+      criticPass: "Independent Critic 复核通过 (PASS)",
+      criticFail: "Independent Critic 复核发现问题 (FAIL)",
       selectFileErr: "请先选择一个 .xlsx 或 .csv 工作簿文件。",
       enterQErr: "请输入你想调查或分析的问题。",
       uploading: "正在启动会话…",
@@ -1268,6 +1429,21 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       emptySql: "Canonical tables and read-only DuckDB queries will appear here.",
       thinkingActive: "Thinking…",
       thinkingDone: "Reasoning trace",
+      expand: "Expand",
+      collapse: "Collapse",
+      jumpBottom: "Jump to latest",
+      stepsRunning: "Investigating",
+      stepsDone: "Investigation steps completed",
+      stepsPaused: "Investigation paused",
+      stepProgress: "Step {step}/{max}",
+      maxTurnsTitle: "Reached per-turn reasoning step limit ({used}/{max} steps) — paused safely",
+      maxTurnsBody: "All normalized tables and DuckDB query results remain intact in this session. Click below to continue and synthesize the final answer.",
+      continueInvestigate: "Continue & Synthesize",
+      continuePrompt: "Continue from the existing Canonical Tables and SQL query results in this session, finish any remaining checks, and provide the complete final summary citing [q_xx].",
+      retryBtn: "Retry Question",
+      sseDisconnected: "Live event stream disconnected; attempting to reconnect…",
+      criticPass: "Independent Critic verified (PASS)",
+      criticFail: "Independent Critic flagged issues (FAIL)",
       selectFileErr: "Please select an .xlsx or .csv workbook first.",
       enterQErr: "Please enter an investigation question.",
       uploading: "Starting session…",
@@ -1380,8 +1556,13 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   const PAGE_SIZE = 60;
   let highlightedRows = new Set();
   let spotlightRows = new Set();
-  let activeTurn = null; // { thoughtToggle, thoughtAcc, thoughtBody, stepsWrap, answerEl, toolMap }
+  let activeTurn = null;
   let isBusy = false;
+  let autoScrollEnabled = true;
+  let lastUserPrompt = "";
+  let currentStepNum = 0;
+  let currentMaxTurns = 28;
+  let snapshotFallbackRendered = false;
 
   const shell = document.getElementById("app-shell");
   const welcomeStage = document.getElementById("welcome-stage");
@@ -1391,22 +1572,102 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   const composerWrap = document.getElementById("composer-wrap");
   const planStrip = document.getElementById("plan-strip");
   const clarifyBox = document.getElementById("clarification-modal");
+  const jumpBottomBtn = document.getElementById("jump-bottom-btn");
+
+  function fmt(key, vars) {
+    let s = t(key);
+    if (vars) {
+      for (const k of Object.keys(vars)) {
+        s = s.replace("{" + k + "}", String(vars[k]));
+      }
+    }
+    return s;
+  }
+
+  function isNearBottom(el, threshold) {
+    if (!el) return true;
+    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+    return gap <= (threshold ?? 64);
+  }
+
+  function updateJumpBottomBtn() {
+    if (!jumpBottomBtn) return;
+    const hasOverflow = chatScroll.scrollHeight > chatScroll.clientHeight + 80;
+    const shouldShow = hasOverflow && !autoScrollEnabled && chatScroll.style.display !== "none";
+    jumpBottomBtn.classList.toggle("visible", shouldShow);
+  }
+
+  function scrollToBottomIfPinned(force) {
+    if (force) {
+      autoScrollEnabled = true;
+    }
+    if (autoScrollEnabled) {
+      chatScroll.scrollTop = chatScroll.scrollHeight;
+    }
+    updateJumpBottomBtn();
+  }
+
+  chatScroll.addEventListener(
+    "wheel",
+    (e) => {
+      if (e.deltaY < 0) {
+        autoScrollEnabled = false;
+        updateJumpBottomBtn();
+      }
+    },
+    { passive: true },
+  );
+  chatScroll.addEventListener(
+    "touchstart",
+    () => {
+      if (!isNearBottom(chatScroll, 48)) {
+        autoScrollEnabled = false;
+        updateJumpBottomBtn();
+      }
+    },
+    { passive: true },
+  );
+  chatScroll.addEventListener(
+    "scroll",
+    () => {
+      autoScrollEnabled = isNearBottom(chatScroll, 64);
+      updateJumpBottomBtn();
+    },
+    { passive: true },
+  );
+  jumpBottomBtn.addEventListener("click", () => {
+    autoScrollEnabled = true;
+    chatScroll.scrollTo({ top: chatScroll.scrollHeight, behavior: "smooth" });
+    updateJumpBottomBtn();
+  });
+
+  function updateBusyHint() {
+    const hint = document.getElementById("composer-hint");
+    if (!isBusy) {
+      hint.textContent = t("composerHint");
+      return;
+    }
+    if (currentStepNum > 0) {
+      hint.textContent =
+        t("stepsRunning") + "（" + fmt("stepProgress", { step: currentStepNum, max: currentMaxTurns }) + "）· " + t("runningTurn");
+    } else {
+      hint.textContent = t("runningTurn");
+    }
+  }
 
   function setBusy(busy) {
     isBusy = busy;
     const dot = document.getElementById("status-dot");
     const btn = document.getElementById("send-btn");
-    const hint = document.getElementById("composer-hint");
     dot.className = "status-dot" + (busy ? " running" : "");
     if (busy) {
       btn.classList.add("stop");
       btn.innerHTML = '<svg class="ico" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>';
-      hint.textContent = t("runningTurn");
     } else {
       btn.classList.remove("stop");
       btn.innerHTML = '<svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
-      hint.textContent = t("composerHint");
     }
+    updateBusyHint();
   }
 
   function showWelcome() {
@@ -1420,6 +1681,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     chatScroll.style.display = "none";
     composerWrap.style.display = "none";
     clarifyBox.classList.remove("visible");
+    jumpBottomBtn.classList.remove("visible");
     document.getElementById("compact-btn").disabled = true;
     refreshSessionsList();
   }
@@ -1433,52 +1695,154 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     document.getElementById("compact-btn").disabled = false;
   }
 
+  function setCollapsibleOpen(block, toggleBtn, accEl, hintEl, isOpen, isUserAction) {
+    toggleBtn.classList.toggle("open", isOpen);
+    accEl.classList.toggle("open", isOpen);
+    if (hintEl) hintEl.textContent = isOpen ? t("collapse") : t("expand");
+    if (isUserAction) {
+      block.classList.toggle("user-expanded", isOpen);
+    }
+  }
+
   function ensureTurnGroup() {
     if (activeTurn) return activeTurn;
     const group = document.createElement("div");
     group.className = "reveal";
-    group.style.cssText = "display:flex;flex-direction:column;gap:12px;";
+    group.style.cssText = "display:flex;flex-direction:column;gap:10px;";
 
+    /* Collapsible Bounded Thinking Rail */
     const thoughtWrap = document.createElement("div");
     thoughtWrap.className = "thought-block";
     thoughtWrap.style.display = "none";
     thoughtWrap.innerHTML =
       '<button type="button" class="thought-toggle open">' +
+      '<span class="toggle-left">' +
       '<svg class="ico chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>' +
-      '<span class="thought-label">' + esc(t("thinkingActive")) + "</span></button>" +
+      '<span class="tool-dot running thought-dot"></span>' +
+      '<span class="toggle-label-text thought-label">' + esc(t("thinkingActive")) + "</span>" +
+      "</span>" +
+      '<span class="toggle-hint thought-hint">' + esc(t("collapse")) + "</span>" +
+      "</button>" +
       '<div class="acc-grid open"><div class="acc-inner"><div class="thought-body"></div></div></div>';
 
     const tToggle = thoughtWrap.querySelector(".thought-toggle");
     const tAcc = thoughtWrap.querySelector(".acc-grid");
     const tBody = thoughtWrap.querySelector(".thought-body");
     const tLabel = thoughtWrap.querySelector(".thought-label");
-    tToggle.addEventListener("click", () => {
-      tToggle.classList.toggle("open");
-      tAcc.classList.toggle("open");
-    });
+    const tHint = thoughtWrap.querySelector(".thought-hint");
+    const tDot = thoughtWrap.querySelector(".thought-dot");
 
+    /* Collapsible Investigation Steps Rail */
     const stepsWrap = document.createElement("div");
-    stepsWrap.style.cssText = "display:flex;flex-direction:column;gap:2px;";
+    stepsWrap.className = "steps-block";
+    stepsWrap.style.display = "none";
+    stepsWrap.innerHTML =
+      '<button type="button" class="steps-toggle open">' +
+      '<span class="toggle-left">' +
+      '<svg class="ico chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>' +
+      '<span class="tool-dot running steps-dot"></span>' +
+      '<span class="toggle-label-text steps-label">' + esc(t("stepsRunning")) + "</span>" +
+      "</span>" +
+      '<span class="toggle-hint steps-hint">' + esc(t("collapse")) + "</span>" +
+      "</button>" +
+      '<div class="acc-grid open"><div class="acc-inner"><div class="steps-list"></div></div></div>';
+
+    const sToggle = stepsWrap.querySelector(".steps-toggle");
+    const sAcc = stepsWrap.querySelector(".acc-grid");
+    const sList = stepsWrap.querySelector(".steps-list");
+    const sLabel = stepsWrap.querySelector(".steps-label");
+    const sHint = stepsWrap.querySelector(".steps-hint");
+    const sDot = stepsWrap.querySelector(".steps-dot");
 
     const answerEl = document.createElement("article");
     answerEl.className = "prose";
 
+    const bannerWrap = document.createElement("div");
+    bannerWrap.style.cssText = "display:flex;flex-direction:column;gap:8px;";
+
     group.appendChild(thoughtWrap);
     group.appendChild(stepsWrap);
     group.appendChild(answerEl);
+    group.appendChild(bannerWrap);
     chatStream.appendChild(group);
 
-    activeTurn = { group, thoughtWrap, tToggle, tAcc, tBody, tLabel, stepsWrap, answerEl, toolMap: new Map() };
+    const turn = {
+      group,
+      thoughtWrap,
+      tToggle,
+      tAcc,
+      tBody,
+      tLabel,
+      tHint,
+      tDot,
+      userToggledThought: false,
+      thinkingSegments: [],
+      thinkingCurrent: "",
+      thinkingTotalMs: 0,
+      stepsWrap,
+      sToggle,
+      sAcc,
+      sList,
+      sLabel,
+      sHint,
+      sDot,
+      userToggledSteps: false,
+      stepCount: 0,
+      lastToolTitle: "",
+      answerEl,
+      rawAnswerText: "",
+      bannerWrap,
+      completedBannerShown: false,
+      toolMap: new Map(),
+    };
+
+    tToggle.addEventListener("click", () => {
+      turn.userToggledThought = true;
+      const nextOpen = !tToggle.classList.contains("open");
+      setCollapsibleOpen(thoughtWrap, tToggle, tAcc, tHint, nextOpen, true);
+    });
+
+    sToggle.addEventListener("click", () => {
+      turn.userToggledSteps = true;
+      const nextOpen = !sToggle.classList.contains("open");
+      setCollapsibleOpen(stepsWrap, sToggle, sAcc, sHint, nextOpen, true);
+    });
+
+    activeTurn = turn;
     return activeTurn;
+  }
+
+  function updateStepsHeader(turn, mode) {
+    if (!turn || turn.stepCount === 0) return;
+    if (mode === "running") {
+      turn.sDot.className = "tool-dot running steps-dot";
+      const progress = currentStepNum > 0 ? " · " + fmt("stepProgress", { step: currentStepNum, max: currentMaxTurns }) : "";
+      turn.sLabel.textContent =
+        (turn.lastToolTitle || t("stepsRunning")) + "（" + turn.stepCount + "）" + progress;
+    } else if (mode === "paused") {
+      turn.sDot.className = "tool-dot warn steps-dot";
+      turn.sLabel.textContent =
+        t("stepsPaused") + "（" + turn.stepCount + " " + (locale === "zh-CN" ? "项取证步骤" : "steps") + "）";
+    } else if (mode === "error") {
+      turn.sDot.className = "tool-dot err steps-dot";
+      turn.sLabel.textContent =
+        t("stepsPaused") + "（" + turn.stepCount + " " + (locale === "zh-CN" ? "项取证步骤" : "steps") + "）";
+    } else {
+      turn.sDot.className = "tool-dot steps-dot";
+      turn.sLabel.textContent =
+        t("stepsDone") + "（" + turn.stepCount + " " + (locale === "zh-CN" ? "项" : "steps") + "）";
+    }
   }
 
   function appendUserBubble(text) {
     activeTurn = null;
+    currentStepNum = 0;
+    lastUserPrompt = text;
     const div = document.createElement("div");
     div.className = "user-bubble reveal";
     div.textContent = text;
     chatStream.appendChild(div);
-    chatScroll.scrollTop = chatScroll.scrollHeight;
+    scrollToBottomIfPinned(true);
   }
 
   function renderPlan(plan) {
@@ -1497,12 +1861,34 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       .join("");
   }
 
+  function flushIntermediateTextToSteps(turn) {
+    if (!turn || !turn.rawAnswerText || !turn.rawAnswerText.trim()) return;
+    const note = document.createElement("div");
+    note.className = "turn-note";
+    note.textContent = turn.rawAnswerText.trim();
+    turn.sList.appendChild(note);
+    turn.rawAnswerText = "";
+    turn.answerEl.innerHTML = "";
+  }
+
   function renderToolStepStart(d) {
     const turn = ensureTurnGroup();
+    turn.stepsWrap.style.display = "flex";
+    if (!turn.userToggledThought && turn.tToggle.classList.contains("open")) {
+      setCollapsibleOpen(turn.thoughtWrap, turn.tToggle, turn.tAcc, turn.tHint, false, false);
+    }
+    flushIntermediateTextToSteps(turn);
+
     const id = d.toolCallId || ("tc_" + Math.random().toString(36).slice(2));
     const semantic = d.semantic || {};
     const title = semantic.title || d.toolName || "tool";
     const subtitle = semantic.subtitle || "";
+
+    turn.stepCount += 1;
+    turn.lastToolTitle = title;
+    updateStepsHeader(turn, "running");
+
+    const innerPinned = isNearBottom(turn.sList, 36);
 
     const el = document.createElement("div");
     el.className = "tool-step";
@@ -1516,9 +1902,10 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
 
     const acc = el.querySelector(".acc-grid");
     el.addEventListener("click", () => acc.classList.toggle("open"));
-    turn.stepsWrap.appendChild(el);
+    turn.sList.appendChild(el);
     turn.toolMap.set(id, el);
-    chatScroll.scrollTop = chatScroll.scrollHeight;
+    if (innerPinned) turn.sList.scrollTop = turn.sList.scrollHeight;
+    scrollToBottomIfPinned(false);
   }
 
   function renderToolStepEnd(d) {
@@ -1526,7 +1913,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     let el = d.toolCallId ? turn.toolMap.get(d.toolCallId) : null;
     if (!el) {
       renderToolStepStart(d);
-      el = d.toolCallId ? turn.toolMap.get(d.toolCallId) : turn.stepsWrap.lastElementChild;
+      el = d.toolCallId ? turn.toolMap.get(d.toolCallId) : turn.sList.lastElementChild;
     }
     if (!el) return;
     const semantic = d.semantic || {};
@@ -1557,6 +1944,98 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     }
   }
 
+  async function sendFollowUpPrompt(promptText) {
+    if (!activeSessionId || !promptText || isBusy) return;
+    const verify = document.getElementById("header-verify-btn").classList.contains("active");
+    await fetch("/api/sessions/" + encodeURIComponent(activeSessionId) + "/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: promptText, verify, locale }),
+    });
+  }
+
+  function renderTurnCapBanner(turn, used, max) {
+    if (!turn || turn.completedBannerShown) return;
+    turn.completedBannerShown = true;
+    const card = document.createElement("div");
+    card.className = "status-banner warn reveal";
+    card.innerHTML =
+      '<div class="status-banner-title">' +
+      '<svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg>' +
+      "<span>" + esc(fmt("maxTurnsTitle", { used: used || currentMaxTurns, max: max || currentMaxTurns })) + "</span>" +
+      "</div>" +
+      '<div style="color:var(--ink-secondary);font-size:12.5px;">' + esc(t("maxTurnsBody")) + "</div>" +
+      '<div class="status-banner-actions"><button type="button" class="btn-pine pressable continue-btn">' + esc(t("continueInvestigate")) + "</button></div>";
+
+    const btn = card.querySelector(".continue-btn");
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      await sendFollowUpPrompt(t("continuePrompt"));
+    });
+    turn.bannerWrap.appendChild(card);
+    scrollToBottomIfPinned(false);
+  }
+
+  function renderErrorBanner(message) {
+    const turn = ensureTurnGroup();
+    if (turn.stepCount > 0) updateStepsHeader(turn, "error");
+    turn.tDot.classList.remove("running");
+    const card = document.createElement("div");
+    card.className = "status-banner err reveal";
+    card.innerHTML =
+      '<div class="status-banner-title">' +
+      '<svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M15 9l-6 6M9 9l6 6"/></svg>' +
+      "<span>" + esc(message || "Session error") + "</span>" +
+      "</div>" +
+      (lastUserPrompt
+        ? '<div class="status-banner-actions"><button type="button" class="btn-ghost pressable retry-btn" style="border-color:rgba(184,50,39,0.3);color:var(--crimson);">' + esc(t("retryBtn")) + "</button></div>"
+        : "");
+    const retryBtn = card.querySelector(".retry-btn");
+    if (retryBtn) {
+      retryBtn.addEventListener("click", async () => {
+        retryBtn.disabled = true;
+        await sendFollowUpPrompt(lastUserPrompt);
+      });
+    }
+    turn.bannerWrap.appendChild(card);
+    scrollToBottomIfPinned(false);
+  }
+
+  function finalizeTurnUi(d) {
+    const turn = activeTurn || ensureTurnGroup();
+    turn.tDot.classList.remove("running");
+    if (!turn.userToggledThought && turn.tToggle.classList.contains("open")) {
+      setCollapsibleOpen(turn.thoughtWrap, turn.tToggle, turn.tAcc, turn.tHint, false, false);
+    }
+
+    const hitCap = Boolean(d.hitTurnCap) || d.stoppedReason === "max_turns";
+    if (turn.stepCount > 0) {
+      updateStepsHeader(turn, hitCap ? "paused" : "done");
+      if (!turn.userToggledSteps && turn.stepCount > 3 && !hitCap) {
+        setCollapsibleOpen(turn.stepsWrap, turn.sToggle, turn.sAcc, turn.sHint, false, false);
+      }
+    }
+
+    if (d.aborted) {
+      if (!turn.completedBannerShown) {
+        turn.completedBannerShown = true;
+        const div = document.createElement("div");
+        div.className = "compaction-divider reveal";
+        div.textContent = t("aborted");
+        turn.bannerWrap.appendChild(div);
+      }
+    } else if (d.answerText) {
+      turn.rawAnswerText = d.answerText;
+      turn.answerEl.innerHTML = renderMarkdownWithCitations(d.answerText);
+      bindCitationClicks(turn.answerEl);
+    }
+
+    if (hitCap) {
+      renderTurnCapBanner(turn, d.turnsUsed, d.maxTurns);
+    }
+    scrollToBottomIfPinned(false);
+  }
+
   function bindCitationClicks(container) {
     container.querySelectorAll(".cite-pill[data-qid]").forEach((btn) => {
       btn.onclick = () => window.highlightSheetLensQuery(btn.getAttribute("data-qid"));
@@ -1581,7 +2060,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       optsWrap.appendChild(lbl);
     });
     document.getElementById("clarify-note").value = "";
-    chatScroll.scrollTop = chatScroll.scrollHeight;
+    scrollToBottomIfPinned(false);
   }
 
   /* Artifact Panel Rendering */
@@ -1799,6 +2278,9 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     if (!res.ok) return;
     activeSnapshot = await res.json();
 
+    if (typeof activeSnapshot.maxTurns === "number" && activeSnapshot.maxTurns > 0) {
+      currentMaxTurns = activeSnapshot.maxTurns;
+    }
     document.getElementById("chat-title").textContent = activeSnapshot.title || activeSnapshot.workbookName || "SheetLens";
     document.getElementById("chat-file-pill").textContent = activeSnapshot.workbookName || "";
     document.getElementById("header-verify-btn").classList.toggle("active", Boolean(activeSnapshot.verify));
@@ -1825,10 +2307,29 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     if (eventSource) { eventSource.close(); eventSource = null; }
     eventSource = new EventSource("/api/sessions/" + encodeURIComponent(sessionId) + "/events?keepAlive=1");
 
+    function clearFallbackIfNeeded() {
+      if (snapshotFallbackRendered) {
+        snapshotFallbackRendered = false;
+        chatStream.innerHTML = "";
+        activeTurn = null;
+      }
+    }
+
     eventSource.addEventListener("user_message", (ev) => {
+      clearFallbackIfNeeded();
       const d = JSON.parse(ev.data || "{}");
       if (d.text) appendUserBubble(d.text);
       setBusy(true);
+    });
+
+    eventSource.addEventListener("turn_start", (ev) => {
+      const d = JSON.parse(ev.data || "{}");
+      if (typeof d.step === "number") currentStepNum = d.step;
+      if (typeof d.maxTurns === "number") currentMaxTurns = d.maxTurns;
+      updateBusyHint();
+      if (activeTurn && activeTurn.stepCount > 0) {
+        updateStepsHeader(activeTurn, "running");
+      }
     });
 
     eventSource.addEventListener("plan_update", (ev) => {
@@ -1837,41 +2338,92 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     });
 
     eventSource.addEventListener("thinking_update", (ev) => {
+      clearFallbackIfNeeded();
       const d = JSON.parse(ev.data || "{}");
       const turn = ensureTurnGroup();
       turn.thoughtWrap.style.display = "flex";
+
+      const innerPinned = isNearBottom(turn.tBody, 36);
       if (typeof d.fullThinking === "string" && d.fullThinking.length > 0) {
-        turn.tBody.textContent = d.fullThinking;
+        turn.thinkingCurrent = d.fullThinking;
       } else if (typeof d.delta === "string") {
-        turn.tBody.textContent += d.delta;
+        turn.thinkingCurrent += d.delta;
       }
+
+      const parts = turn.thinkingSegments.concat(turn.thinkingCurrent ? [turn.thinkingCurrent] : []);
+      turn.tBody.textContent = parts.join("\\n\\n───\\n\\n");
+      if (innerPinned) turn.tBody.scrollTop = turn.tBody.scrollHeight;
+
       if (d.isDone) {
-        const sec = typeof d.durationMs === "number" ? " (" + (d.durationMs / 1000).toFixed(1) + "s)" : "";
-        turn.tLabel.textContent = t("thinkingDone") + sec;
+        if (turn.thinkingCurrent.trim()) {
+          turn.thinkingSegments.push(turn.thinkingCurrent);
+          turn.thinkingCurrent = "";
+        }
+        if (typeof d.durationMs === "number") turn.thinkingTotalMs += d.durationMs;
+        turn.tDot.classList.remove("running");
+        const sec = turn.thinkingTotalMs > 0 ? " (" + (turn.thinkingTotalMs / 1000).toFixed(1) + "s)" : "";
+        const rounds = turn.thinkingSegments.length > 1 ? " · " + turn.thinkingSegments.length + (locale === "zh-CN" ? " 轮" : " rounds") : "";
+        turn.tLabel.textContent = t("thinkingDone") + sec + rounds;
+        if (!turn.userToggledThought) {
+          setCollapsibleOpen(turn.thoughtWrap, turn.tToggle, turn.tAcc, turn.tHint, false, false);
+        }
       } else {
+        turn.tDot.classList.add("running");
         turn.tLabel.textContent = t("thinkingActive");
+        if (!turn.userToggledThought && !turn.tToggle.classList.contains("open")) {
+          setCollapsibleOpen(turn.thoughtWrap, turn.tToggle, turn.tAcc, turn.tHint, true, false);
+        }
       }
-      chatScroll.scrollTop = chatScroll.scrollHeight;
+      scrollToBottomIfPinned(false);
     });
 
     eventSource.addEventListener("message_update", (ev) => {
+      clearFallbackIfNeeded();
       const d = JSON.parse(ev.data || "{}");
       const turn = ensureTurnGroup();
       const txt = typeof d.fullText === "string" && d.fullText.length > 0 ? d.fullText : (d.delta || "");
       if (txt) {
+        if (!turn.userToggledThought && turn.tToggle.classList.contains("open")) {
+          setCollapsibleOpen(turn.thoughtWrap, turn.tToggle, turn.tAcc, turn.tHint, false, false);
+        }
+        turn.rawAnswerText = txt;
         turn.answerEl.innerHTML = renderMarkdownWithCitations(txt);
         bindCitationClicks(turn.answerEl);
-        chatScroll.scrollTop = chatScroll.scrollHeight;
+        scrollToBottomIfPinned(false);
       }
     });
 
     eventSource.addEventListener("tool_execution_start", (ev) => {
+      clearFallbackIfNeeded();
       renderToolStepStart(JSON.parse(ev.data || "{}"));
     });
 
     eventSource.addEventListener("tool_execution_end", (ev) => {
+      clearFallbackIfNeeded();
       renderToolStepEnd(JSON.parse(ev.data || "{}"));
       refreshSnapshot();
+    });
+
+    eventSource.addEventListener("critic_verdict", (ev) => {
+      const d = JSON.parse(ev.data || "{}");
+      const v = d.verdict || {};
+      const turn = ensureTurnGroup();
+      const pass = v.status === "PASS";
+      const card = document.createElement("div");
+      card.className = "status-banner " + (pass ? "ok" : "warn") + " reveal";
+      const findings = Array.isArray(v.findings) ? v.findings : [];
+      card.innerHTML =
+        '<div class="status-banner-title">' +
+        esc(pass ? t("criticPass") : t("criticFail")) +
+        (v.attempt ? " #" + esc(v.attempt) : "") +
+        "</div>" +
+        (findings.length > 0
+          ? '<div style="font-size:12px;color:var(--ink-secondary);">' +
+            findings.map((f) => "• " + esc(f.detail || f.kind || "")).join("<br/>") +
+            "</div>"
+          : "");
+      turn.bannerWrap.appendChild(card);
+      scrollToBottomIfPinned(false);
     });
 
     eventSource.addEventListener("clarification_requested", (ev) => {
@@ -1889,46 +2441,34 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
         div.className = "compaction-divider reveal";
         div.textContent = t("compactedMsg") + " (" + (d.tokensBefore || "?") + " → " + (d.tokensAfter || "?") + " tokens)";
         chatStream.appendChild(div);
+        scrollToBottomIfPinned(false);
       }
     });
 
     eventSource.addEventListener("turn_complete", (ev) => {
+      clearFallbackIfNeeded();
       const d = JSON.parse(ev.data || "{}");
-      if (d.answerText) {
-        const turn = ensureTurnGroup();
-        turn.answerEl.innerHTML = renderMarkdownWithCitations(d.answerText);
-        bindCitationClicks(turn.answerEl);
-      }
+      finalizeTurnUi(d);
       setBusy(false);
       refreshSnapshot();
       refreshSessionsList();
     });
 
     eventSource.addEventListener("session_complete", (ev) => {
+      clearFallbackIfNeeded();
       const d = JSON.parse(ev.data || "{}");
-      if (d.aborted) {
-        const div = document.createElement("div");
-        div.className = "compaction-divider reveal";
-        div.textContent = t("aborted");
-        chatStream.appendChild(div);
-      } else if (d.answerText) {
-        const turn = ensureTurnGroup();
-        turn.answerEl.innerHTML = renderMarkdownWithCitations(d.answerText);
-        bindCitationClicks(turn.answerEl);
-      }
+      finalizeTurnUi(d);
       setBusy(false);
       refreshSnapshot();
       refreshSessionsList();
     });
 
     eventSource.addEventListener("session_error", (ev) => {
+      clearFallbackIfNeeded();
       const d = JSON.parse(ev.data || "{}");
-      const div = document.createElement("div");
-      div.className = "reveal";
-      div.style.cssText = "color:var(--crimson);font-size:13px;padding:10px 12px;border-radius:10px;background:var(--crimson-bg);";
-      div.textContent = d.error || "Session error";
-      chatStream.appendChild(div);
+      renderErrorBanner(d.error || "Session error");
       setBusy(false);
+      refreshSnapshot();
     });
   }
 
@@ -1936,22 +2476,34 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     activeSessionId = sessionId;
     chatStream.innerHTML = "";
     activeTurn = null;
+    autoScrollEnabled = true;
+    currentStepNum = 0;
+    snapshotFallbackRendered = false;
     highlightedRows = new Set();
     spotlightRows = new Set();
     showWorkspace();
     await refreshSnapshot();
-    if (activeSnapshot && activeSnapshot.answerText && chatStream.children.length === 0) {
+    if (activeSnapshot && chatStream.children.length === 0 && (activeSnapshot.answerText || activeSnapshot.hitTurnCap || activeSnapshot.error)) {
+      snapshotFallbackRendered = true;
       if (activeSnapshot.question) appendUserBubble(activeSnapshot.question);
       const turn = ensureTurnGroup();
       if (activeSnapshot.thinking && activeSnapshot.thinking.fullThinking) {
         turn.thoughtWrap.style.display = "flex";
         turn.tBody.textContent = activeSnapshot.thinking.fullThinking;
+        turn.tDot.classList.remove("running");
         turn.tLabel.textContent = t("thinkingDone");
-        turn.tToggle.classList.remove("open");
-        turn.tAcc.classList.remove("open");
+        setCollapsibleOpen(turn.thoughtWrap, turn.tToggle, turn.tAcc, turn.tHint, false, false);
       }
-      turn.answerEl.innerHTML = renderMarkdownWithCitations(activeSnapshot.answerText);
-      bindCitationClicks(turn.answerEl);
+      if (activeSnapshot.answerText) {
+        turn.rawAnswerText = activeSnapshot.answerText;
+        turn.answerEl.innerHTML = renderMarkdownWithCitations(activeSnapshot.answerText);
+        bindCitationClicks(turn.answerEl);
+      }
+      if (activeSnapshot.hitTurnCap || activeSnapshot.stoppedReason === "max_turns") {
+        renderTurnCapBanner(turn, activeSnapshot.turnsUsed, activeSnapshot.maxTurns);
+      } else if (activeSnapshot.error) {
+        renderErrorBanner(activeSnapshot.error);
+      }
     }
     connectSse(sessionId);
     refreshSessionsList();

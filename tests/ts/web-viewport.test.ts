@@ -128,6 +128,7 @@ describe("Lightweight Read-Only Web Evidence Viewport & CLI Trace Replay Valve (
     expect(html).toContain('id="verify-toggle"');
     expect(html).toContain('id="clarification-modal"');
     expect(html).toContain('id="sheet-table"');
+    expect(html).toContain('id="jump-bottom-btn"');
     expect(html).toContain("window.highlightSheetLensQuery");
     // Strictly zero external CDN assets
     expect(html).not.toContain("http://");
@@ -602,5 +603,107 @@ describe("Lightweight Read-Only Web Evidence Viewport & CLI Trace Replay Valve (
     expect(html).toContain("query_canonical");
     expect(html).not.toContain("http://");
     expect(html).not.toContain("https://");
+  });
+
+  it("surfaces stoppedReason='max_turns' + continuation and surfaces model stream errors instead of halting silently", async () => {
+    const sessionsDir = fs.mkdtempSync(path.join(os.tmpdir(), "sheetlens-web-stopreason-"));
+    tempDirs.push(sessionsDir);
+
+    const workbookPath = path.resolve("eval/synthetic/workbooks/01_finance_pnl_q3.xlsx");
+    const workbookBytes = fs.readFileSync(workbookPath);
+
+    // 1. max_turns pause + clean continuation on follow-up
+    const analyst = createScriptedStream([
+      fauxAssistantMessage([fauxToolCall("inspect_workbook", {}, { id: "mt_1" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxToolCall("inspect_workbook", {}, { id: "mt_2" })], {
+        stopReason: "toolUse",
+      }),
+      // Follow-up continuation turn:
+      fauxAssistantMessage("续接完成：已完成最终汇总结论。"),
+    ]);
+
+    const srv = await createWebServer({
+      port: 0,
+      sessionsDir,
+      maxTurns: 2,
+      model: analyst.model,
+      streamFn: analyst.streamFn,
+    });
+    activeServers.push(srv);
+
+    const createRes = await fetch(`${srv.baseUrl}/api/sessions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: "01_finance_pnl_q3.xlsx",
+        contentBase64: workbookBytes.toString("base64"),
+        question: "Analyze workbook",
+        verify: true,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { sessionId: string };
+
+    const sseRes = await fetch(`${srv.baseUrl}/api/sessions/${created.sessionId}/events`);
+    const frames = parseSseText(await sseRes.text());
+    const completeFrame = frames.find((f) => f.event === "session_complete");
+    expect(completeFrame).toBeDefined();
+    expect(completeFrame!.data.stoppedReason).toBe("max_turns");
+    expect(completeFrame!.data.hitTurnCap).toBe(true);
+    expect(completeFrame!.data.turnsUsed).toBe(2);
+    expect(completeFrame!.data.maxTurns).toBe(2);
+
+    const snapRes = await fetch(`${srv.baseUrl}/api/sessions/${created.sessionId}`);
+    const snap = (await snapRes.json()) as Record<string, unknown>;
+    expect(snap.stoppedReason).toBe("max_turns");
+    expect(snap.hitTurnCap).toBe(true);
+
+    // Follow-up continuation completes cleanly
+    const msgRes = await fetch(`${srv.baseUrl}/api/sessions/${created.sessionId}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "继续完成分析" }),
+    });
+    expect(msgRes.status).toBe(200);
+    const sse2 = await fetch(`${srv.baseUrl}/api/sessions/${created.sessionId}/events`);
+    const frames2 = parseSseText(await sse2.text());
+    const lastComplete = [...frames2].reverse().find((f) => f.event === "session_complete");
+    expect(lastComplete?.data.stoppedReason).toBe("completed");
+    expect(lastComplete?.data.hitTurnCap).toBe(false);
+    expect(String(lastComplete?.data.answerText ?? "")).toContain("续接完成");
+
+    // 2. Model stream error (stopReason === "error") surfaces session_error instead of silent completion
+    const errAnalyst = createScriptedStream([
+      fauxAssistantMessage([], {
+        stopReason: "error",
+        errorMessage: "DeepSeek API 429 rate limit exceeded",
+      }),
+    ]);
+    const errSrv = await createWebServer({
+      port: 0,
+      sessionsDir,
+      model: errAnalyst.model,
+      streamFn: errAnalyst.streamFn,
+    });
+    activeServers.push(errSrv);
+
+    const errCreate = await fetch(`${errSrv.baseUrl}/api/sessions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: "01_finance_pnl_q3.xlsx",
+        contentBase64: workbookBytes.toString("base64"),
+        question: "Trigger stream error",
+      }),
+    });
+    expect(errCreate.status).toBe(201);
+    const errCreated = (await errCreate.json()) as { sessionId: string };
+    const errSse = await fetch(`${errSrv.baseUrl}/api/sessions/${errCreated.sessionId}/events`);
+    const errFrames = parseSseText(await errSse.text());
+    const errEvt = errFrames.find((f) => f.event === "session_error");
+    expect(errEvt).toBeDefined();
+    expect(String(errEvt!.data.error)).toContain("429 rate limit");
   });
 });

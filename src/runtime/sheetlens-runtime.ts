@@ -156,6 +156,8 @@ export interface SheetLensRunOptions {
   maxCriticRetries?: number;
 }
 
+export type SheetLensStopReason = "completed" | "max_turns" | "aborted" | "error";
+
 export interface SheetLensRunResult {
   sessionId: string;
   finalText: string;
@@ -164,7 +166,10 @@ export interface SheetLensRunResult {
   outputText: string;
   messages: AgentMessage[];
   turnCount: number;
+  maxTurns: number;
   hitTurnCap: boolean;
+  stoppedReason: SheetLensStopReason;
+  errorMessage?: string;
   criticVerdicts: CriticVerdictRecord[];
   criticResults: IndependentCriticResult[];
 }
@@ -318,6 +323,7 @@ export class SheetLensRuntime {
   private turnCount = 0;
   private cumulativeTurnCount = 0;
   private hitTurnCap = false;
+  private wasAborted = false;
   private activeClarificationRunning = false;
   private clarificationTurnAssistantMsg: AssistantMessage | null = null;
   private memoryInjected = false;
@@ -489,7 +495,16 @@ export class SheetLensRuntime {
     };
   }
 
+  get maxTurnsLimit(): number {
+    return this.maxTurns;
+  }
+
+  get currentTurnCount(): number {
+    return this.turnCount;
+  }
+
   abort(): void {
+    this.wasAborted = true;
     this.agent.abort();
   }
 
@@ -529,6 +544,7 @@ export class SheetLensRuntime {
   async run(userPrompt: string, options?: SheetLensRunOptions): Promise<SheetLensRunResult> {
     this.turnCount = 0;
     this.hitTurnCap = false;
+    this.wasAborted = false;
     this.activeClarificationRunning = false;
     this.clarificationTurnAssistantMsg = null;
 
@@ -549,11 +565,12 @@ export class SheetLensRuntime {
     let totalTurnCount = this.turnCount;
     let anyHitTurnCap = this.hitTurnCap;
     const criticResults: IndependentCriticResult[] = [];
+    const streamError = this.getLastStreamError();
 
     const shouldVerify = options?.verify ?? this.verify;
     const maxRetries = Math.max(0, options?.maxCriticRetries ?? this.maxCriticRetries);
 
-    if (shouldVerify) {
+    if (shouldVerify && !anyHitTurnCap && !streamError && !this.wasAborted) {
       const criticOutcome = await this.runVerificationLoop(maxRetries);
       criticResults.push(...criticOutcome.criticResults);
       totalTurnCount += criticOutcome.extraTurns;
@@ -561,7 +578,8 @@ export class SheetLensRuntime {
     }
 
     this.persistLedger();
-    this.persistMeta("completed");
+    const finalError = this.getLastStreamError();
+    this.persistMeta(finalError ? "error" : "completed");
     return this.buildRunResult(totalTurnCount, anyHitTurnCap, criticResults);
   }
 
@@ -575,6 +593,7 @@ export class SheetLensRuntime {
   ): Promise<SheetLensRunResult> {
     this.turnCount = 0;
     this.hitTurnCap = false;
+    this.wasAborted = false;
     this.activeClarificationRunning = false;
     this.clarificationTurnAssistantMsg = null;
 
@@ -588,10 +607,11 @@ export class SheetLensRuntime {
     let totalTurnCount = this.turnCount;
     let anyHitTurnCap = this.hitTurnCap;
     const criticResults: IndependentCriticResult[] = [];
+    const streamError = this.getLastStreamError();
 
     const shouldVerify = options?.verify ?? false;
     const maxRetries = Math.max(0, options?.maxCriticRetries ?? this.maxCriticRetries);
-    if (shouldVerify) {
+    if (shouldVerify && !anyHitTurnCap && !streamError && !this.wasAborted) {
       const criticOutcome = await this.runVerificationLoop(maxRetries);
       criticResults.push(...criticOutcome.criticResults);
       totalTurnCount += criticOutcome.extraTurns;
@@ -599,7 +619,8 @@ export class SheetLensRuntime {
     }
 
     this.persistLedger();
-    this.persistMeta("completed");
+    const finalError = this.getLastStreamError();
+    this.persistMeta(finalError ? "error" : "completed");
     return this.buildRunResult(totalTurnCount, anyHitTurnCap, criticResults);
   }
 
@@ -1013,6 +1034,18 @@ export class SheetLensRuntime {
     this.sessionStore.saveLedger(this.sessionId, this.ledger);
   }
 
+  private getLastStreamError(): string | undefined {
+    const stateErr = this.agent.state.errorMessage;
+    if (typeof stateErr === "string" && stateErr.trim().length > 0) {
+      return stateErr.trim();
+    }
+    const lastAssistant = findLastAssistantMessage(this.agent.state.messages);
+    if (lastAssistant?.stopReason === "error") {
+      return lastAssistant.errorMessage?.trim() || "Model stream terminated with an unknown error";
+    }
+    return undefined;
+  }
+
   private buildRunResult(
     turnCount: number,
     hitTurnCap: boolean,
@@ -1021,6 +1054,15 @@ export class SheetLensRuntime {
     const messages = this.agent.state.messages.slice();
     const lastAssistant = findLastAssistantMessage(messages);
     const finalText = extractTextFromAssistant(lastAssistant);
+    const errorMessage = this.getLastStreamError();
+    const stoppedReason: SheetLensStopReason =
+      this.wasAborted || lastAssistant?.stopReason === "aborted"
+        ? "aborted"
+        : errorMessage
+          ? "error"
+          : hitTurnCap
+            ? "max_turns"
+            : "completed";
     const auditTrailer = this.buildAuditTrailer();
     const auditTrailerText = formatAuditTrailerMarkdown(auditTrailer);
     const outputText = finalText.length > 0 ? `${finalText}\n\n${auditTrailerText}` : auditTrailerText;
@@ -1032,7 +1074,10 @@ export class SheetLensRuntime {
       outputText,
       messages,
       turnCount,
+      maxTurns: this.maxTurns,
       hitTurnCap,
+      stoppedReason,
+      ...(errorMessage ? { errorMessage } : {}),
       criticVerdicts: [...this.ledger.criticVerdicts],
       criticResults,
     };

@@ -75,7 +75,9 @@ function buildEmptyReplResult(sessionId = "repl-session"): SheetLensRunResult {
     outputText: auditTrailerText,
     messages: [],
     turnCount: 0,
+    maxTurns: 15,
     hitTurnCap: false,
+    stoppedReason: "completed",
     criticVerdicts: [],
     criticResults: [],
   };

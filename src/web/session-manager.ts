@@ -47,6 +47,8 @@ import {
   type TraceReplayEvent,
 } from "./trace-replay.js";
 
+export const DEFAULT_WEB_MAX_TURNS = 28;
+
 export type WebSessionStatus =
   | "running"
   | "clarification_pending"
@@ -364,7 +366,11 @@ export class WebSessionManager {
 
       switch (event.type) {
         case "turn_start":
-          emitEvent("turn_start", { actor });
+          emitEvent("turn_start", {
+            actor,
+            step: runtime.currentTurnCount + 1,
+            maxTurns: runtime.maxTurnsLimit,
+          });
           break;
         case "message_update": {
           const upd = extractMessageUpdateFromEvent(event);
@@ -417,7 +423,11 @@ export class WebSessionManager {
           break;
         }
         case "turn_end":
-          emitEvent("turn_end", { actor });
+          emitEvent("turn_end", {
+            actor,
+            step: runtime.currentTurnCount + 1,
+            maxTurns: runtime.maxTurnsLimit,
+          });
           break;
         case "agent_end":
           emitEvent("agent_end", { actor });
@@ -525,12 +535,29 @@ export class WebSessionManager {
           session.status = "completed";
           return;
         }
-        session.status = "completed";
 
         if (session.runtime.ledger.workbookMeta?.sheets) {
           session.sheetMaps = session.runtime.ledger.workbookMeta.sheets;
           session.sheets = session.sheetMaps.map((s) => s.name);
         }
+
+        if (result.stoppedReason === "error") {
+          const errMsg = result.errorMessage || "Model stream error";
+          session.error = errMsg;
+          session.status = "error";
+          session.emitEvent("session_error", {
+            sessionId: session.sessionId,
+            turnIndex: session.userTurnCount,
+            status: "error",
+            error: errMsg,
+            stoppedReason: "error",
+            turnsUsed: result.turnCount,
+            maxTurns: result.maxTurns,
+          });
+          return;
+        }
+
+        session.status = "completed";
 
         this.enrichHtmlDeliverablesWithTrace(session);
 
@@ -542,6 +569,10 @@ export class WebSessionManager {
           turnIndex: session.userTurnCount,
           answerText: result.finalText,
           outputText: result.outputText,
+          stoppedReason: result.stoppedReason,
+          hitTurnCap: result.hitTurnCap,
+          turnsUsed: result.turnCount,
+          maxTurns: result.maxTurns,
           auditTrailer: result.auditTrailer,
           deliverables,
           usage,
@@ -553,6 +584,10 @@ export class WebSessionManager {
           status: "completed",
           answerText: result.finalText,
           outputText: result.outputText,
+          stoppedReason: result.stoppedReason,
+          hitTurnCap: result.hitTurnCap,
+          turnsUsed: result.turnCount,
+          maxTurns: result.maxTurns,
           auditTrailer: result.auditTrailer,
           deliverables,
           usage,
@@ -629,7 +664,7 @@ export class WebSessionManager {
       criticModel: this.options.criticModel,
       criticStreamFn: this.options.criticStreamFn,
       clarificationHandler,
-      maxTurns: this.options.maxTurns,
+      maxTurns: this.options.maxTurns ?? DEFAULT_WEB_MAX_TURNS,
       verify,
       supervisorOptions: this.options.supervisorOptions,
       onCriticEvent: (ev) => {
@@ -854,7 +889,7 @@ export class WebSessionManager {
       criticModel: this.options.criticModel,
       criticStreamFn: this.options.criticStreamFn,
       clarificationHandler,
-      maxTurns: this.options.maxTurns,
+      maxTurns: this.options.maxTurns ?? DEFAULT_WEB_MAX_TURNS,
       verify,
       supervisorOptions: this.options.supervisorOptions,
       onCriticEvent: (ev) => {
@@ -1396,6 +1431,10 @@ export class WebSessionManager {
         verify: session.verify,
         locale: session.locale,
         turnCount,
+        turnsUsed: session.result?.turnCount ?? session.runtime.currentTurnCount,
+        maxTurns: session.result?.maxTurns ?? session.runtime.maxTurnsLimit,
+        hitTurnCap: session.result?.hitTurnCap ?? false,
+        stoppedReason: session.result?.stoppedReason ?? (session.error ? "error" : "completed"),
         currentPlan: session.runtime.ledger.currentPlan,
         thinking: session.thinkingState,
         sheets: session.runtime.ledger.workbookMeta?.sheets.map((s) => s.name) ?? session.sheets,
