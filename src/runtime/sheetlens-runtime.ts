@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import os from "node:os";
+import path from "node:path";
 import {
   Agent,
   type AgentEvent,
@@ -9,16 +11,32 @@ import {
 import type { Api, AssistantMessage, Model, ToolResultMessage } from "@earendil-works/pi-ai";
 import {
   ERROR_CODES,
+  UPDATE_PLAN_TOOL_NAME,
   type CriticVerdictRecord,
   type ExportDeliverableParams,
   type NormalizeRegionParams,
   type PeekRegionData,
+  type PlanSnapshot,
   type QueryCanonicalParams,
+  type RequestClarificationData,
   type RequestClarificationParams,
+  type SearchWorkbookData,
+  type SearchWorkbookParams,
   type ToolEnvelope,
+  type UpdatePlanParams,
 } from "../contracts.js";
 import { WorkerSupervisor, type WorkerSupervisorOptions } from "../worker/supervisor.js";
 import type { ClarificationHandler } from "./clarification.js";
+import {
+  compactContext,
+  DEFAULT_AUTO_COMPACT_RATIO,
+  DEFAULT_MAX_CONSECUTIVE_THRASHING,
+  DEFAULT_SEARCH_MAX_CHARS,
+  DEFAULT_THRASHING_RATIO,
+  estimateContextTokens,
+  trimSearchResultText,
+  type CompactContextResult,
+} from "./compaction.js";
 import {
   buildVerificationPacket,
   DEFAULT_CRITIC_MAX_STEPS,
@@ -27,9 +45,25 @@ import {
   runIndependentCritic,
   type IndependentCriticResult,
 } from "./critic.js";
+import { extractStreamDelta, type SheetLensRuntimeEvent, type StreamDelta } from "./events.js";
 import { SessionLedger, type MechanicalAuditTrailer } from "./ledger.js";
+import {
+  defaultMemoryDir,
+  formatWorkbookMemoryContext,
+  loadWorkbookMemory,
+  rememberCaliber as appendCaliberMemory,
+} from "./memory.js";
+import {
+  buildResumedContextMessages,
+  computeFileSha256Safe,
+  SessionStore,
+  type SessionMetaRecord,
+  type SessionStatus,
+} from "./session-store.js";
 import { extractReportQueryIds, extractSqlTables } from "./sql-tables.js";
 import { createSheetLensTools, type SheetLensToolDetails } from "./tools.js";
+
+export { extractStreamDelta, type SheetLensRuntimeEvent, type StreamDelta };
 
 export const DEFAULT_MAX_TURNS = 15;
 export const DEFAULT_PEEK_FOLD_AFTER_TURNS = 4;
@@ -40,6 +74,30 @@ Follow these rules strictly:
 2. Convert messy Table Regions into Canonical Tables using normalize_region before running analytical SQL. Inspect gate verdicts, reconciliation checks, and table traps carefully.
 3. Execute calculations via read-only DuckDB SQL using query_canonical and cite query handles like [q_01].
 4. Never fabricate or extrapolate unqueried numbers, and do not author your own audit trailer—the runtime appends the authoritative Audit Trailer automatically.`;
+
+export const UPDATE_PLAN_INSTRUCTION =
+  "For multi-step messy-workbook investigations, use update_plan to maintain a 3-6 step checklist (at most 1 step in_progress at a time) and update it as findings evolve. Skip update_plan for trivial single-step lookups.";
+
+export type ThinkingLevelOption = ThinkingLevel | "auto";
+export type SheetLensRuntimeMode = "interactive" | "eval";
+
+export function resolveEffectiveThinkingLevel(
+  requested: ThinkingLevelOption | undefined,
+  model: Model<Api>,
+  mode: SheetLensRuntimeMode,
+): ThinkingLevel {
+  if (mode === "eval") {
+    if (!requested || requested === "auto") {
+      return "off";
+    }
+    return requested;
+  }
+  const level = requested ?? "auto";
+  if (level === "auto") {
+    return model.reasoning === true ? "medium" : "off";
+  }
+  return level;
+}
 
 export function createPlaceholderModel(id = "sheetlens-runtime"): Model<Api> {
   return {
@@ -58,14 +116,28 @@ export function createPlaceholderModel(id = "sheetlens-runtime"): Model<Api> {
 
 export interface SheetLensRuntimeOptions {
   sessionId?: string;
-  sessionDir: string;
+  sessionDir?: string;
   workbookPath?: string;
+  mode?: SheetLensRuntimeMode;
   model?: Model<Api>;
-  thinkingLevel?: ThinkingLevel;
+  thinkingLevel?: ThinkingLevelOption;
   streamFn: StreamFn;
   clarificationHandler: ClarificationHandler;
   maxTurns?: number;
   peekFoldAfterTurns?: number;
+  searchFoldAfterTurns?: number;
+  searchMaxChars?: number;
+  enablePlanTool?: boolean;
+  autoCompact?: boolean;
+  autoCompactRatio?: number;
+  thrashingRatio?: number;
+  sessionStore?: SessionStore;
+  sessionsRoot?: string;
+  resumeFromSessionId?: string;
+  persistSession?: boolean;
+  enableMemory?: boolean;
+  memoryDir?: string;
+  workspaceRoot?: string;
   systemPrompt?: string;
   getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
   supervisorOptions?: Omit<WorkerSupervisorOptions, "sessionDir" | "workbookPath">;
@@ -76,6 +148,7 @@ export interface SheetLensRuntimeOptions {
   criticMaxSteps?: number;
   criticSystemPrompt?: string;
   onCriticEvent?: (event: AgentEvent) => void | Promise<void>;
+  onRuntimeEvent?: (event: SheetLensRuntimeEvent) => void | Promise<void>;
 }
 
 export interface SheetLensRunOptions {
@@ -96,11 +169,24 @@ export interface SheetLensRunResult {
   criticResults: IndependentCriticResult[];
 }
 
+export interface SheetLensCompactResult extends CompactContextResult {
+  thrashingGuarded: boolean;
+}
+
 function extractTextFromAssistant(message: AssistantMessage | undefined): string {
   if (!message) return "";
   return message.content
     .filter((block): block is { type: "text"; text: string } => block.type === "text")
     .map((block) => block.text)
+    .join("\n")
+    .trim();
+}
+
+function extractThinkingFromAssistant(message: AssistantMessage | undefined): string {
+  if (!message) return "";
+  return message.content
+    .filter((block): block is { type: "thinking"; thinking: string } => block.type === "thinking")
+    .map((block) => block.thinking)
     .join("\n")
     .trim();
 }
@@ -165,70 +251,184 @@ export function formatAuditTrailerMarkdown(trailer: MechanicalAuditTrailer): str
   return lines.join("\n");
 }
 
+function resolveSafeMemoryDir(options: SheetLensRuntimeOptions, sessionDir: string): string {
+  if (options.memoryDir) {
+    return options.memoryDir;
+  }
+  if (process.env.SHEETLENS_MEMORY_DIR) {
+    return process.env.SHEETLENS_MEMORY_DIR;
+  }
+  // Prevent existing Vitest suites that don't inject memoryDir from mutating ~/.sheetlens/memory
+  if (
+    process.env.VITEST &&
+    options.enableMemory === undefined &&
+    !os.homedir().startsWith(os.tmpdir())
+  ) {
+    return path.join(sessionDir, ".memory");
+  }
+  return defaultMemoryDir();
+}
+
 /**
  * Top-level autonomous Spreadsheet Investigation Runtime built on Pi 1.7.0.
  *
  * Enforces protocol guardrails in code (`beforeToolCall`, `afterToolCall`,
- * `transformContext`, `finishTurn`, `toolExecution: "sequential"`), owns the
- * authoritative `SessionLedger`, supervises the persistent Python worker, and
+ * `transformContext`, `prepareRequest`, `finishTurn`, `toolExecution: "sequential"`),
+ * owns the authoritative `SessionLedger`, supervises the persistent Python worker,
+ * manages token-aware compaction, rollout persistence, workbook memory, and
  * appends the mechanical Audit Trailer.
  */
 export class SheetLensRuntime {
   readonly sessionId: string;
   readonly sessionDir: string;
   readonly workbookPath?: string;
+  readonly mode: SheetLensRuntimeMode;
+  readonly enablePlanTool: boolean;
+  readonly enableMemory: boolean;
+  readonly effectiveThinkingLevel: ThinkingLevel;
   readonly ledger: SessionLedger;
   readonly supervisor: WorkerSupervisor;
   readonly clarificationHandler: ClarificationHandler;
   readonly agent: Agent;
+  readonly sessionStore?: SessionStore;
 
   private readonly maxTurns: number;
   private readonly peekFoldAfterTurns: number;
+  private readonly searchFoldAfterTurns: number;
+  private readonly searchMaxChars: number;
+  private readonly autoCompact: boolean;
+  private readonly autoCompactRatio: number;
+  private readonly thrashingRatio: number;
   private readonly verify: boolean;
   private readonly maxCriticRetries: number;
+  private readonly primaryModel: Model<Api>;
+  private readonly primaryStreamFn: StreamFn;
   private readonly criticModel: Model<Api>;
   private readonly criticStreamFn: StreamFn;
   private readonly criticMaxSteps: number;
   private readonly criticSystemPrompt?: string;
   private readonly getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
-  private readonly thinkingLevel: ThinkingLevel;
   private readonly onCriticEvent?: (event: AgentEvent) => void | Promise<void>;
+  private readonly runtimeListeners = new Set<(event: SheetLensRuntimeEvent) => void | Promise<void>>();
+  private readonly memoryDir: string;
+  private readonly workspaceRoot?: string;
+  private readonly sessionCreatedAt: string;
+  private readonly workbookSha256?: string;
 
   private turnCount = 0;
+  private cumulativeTurnCount = 0;
   private hitTurnCap = false;
   private activeClarificationRunning = false;
   private clarificationTurnAssistantMsg: AssistantMessage | null = null;
+  private memoryInjected = false;
+  private sessionTitle = "";
+  private consecutiveThrashingCount = 0;
+  private autoCompactionHalted = false;
+  private analystThinkingStartMs: number | null = null;
+  private criticThinkingStartMs: number | null = null;
+  private readonly pendingToolArgs = new Map<string, unknown>();
 
   constructor(options: SheetLensRuntimeOptions) {
-    this.sessionId = options.sessionId ?? crypto.randomUUID();
-    this.sessionDir = options.sessionDir;
-    this.workbookPath = options.workbookPath;
+    this.mode =
+      options.mode ?? (options.clarificationHandler.mode === "eval_auto" ? "eval" : "interactive");
+    this.enablePlanTool = options.enablePlanTool ?? this.mode === "interactive";
+    this.enableMemory = options.enableMemory ?? this.mode === "interactive";
+
+    const store =
+      options.sessionStore ??
+      (options.sessionsRoot ? new SessionStore(options.sessionsRoot) : undefined);
+
+    let resumedBundle = null;
+    if (options.resumeFromSessionId) {
+      const resumeStore = store ?? new SessionStore();
+      resumedBundle = resumeStore.loadSession(options.resumeFromSessionId);
+      if (!resumedBundle) {
+        throw new Error(
+          `Cannot resume session '${options.resumeFromSessionId}': not found in ${resumeStore.sessionsRoot}`,
+        );
+      }
+      this.sessionStore = resumeStore;
+      this.sessionId = resumedBundle.sessionId;
+      this.sessionDir = options.sessionDir ?? resumedBundle.sessionDir;
+      this.workbookPath = options.workbookPath ?? resumedBundle.meta?.workbookPath;
+      this.ledger = resumedBundle.ledger
+        ? SessionLedger.fromJSON(resumedBundle.ledger.toJSON())
+        : new SessionLedger(this.sessionId);
+      this.sessionCreatedAt = resumedBundle.meta?.createdAt ?? new Date().toISOString();
+      this.sessionTitle = resumedBundle.meta?.title ?? "";
+      this.cumulativeTurnCount = resumedBundle.meta?.turnCount ?? 0;
+    } else {
+      const shouldPersist = Boolean(options.persistSession ?? Boolean(store));
+      this.sessionStore = shouldPersist ? (store ?? new SessionStore()) : undefined;
+      this.sessionId = options.sessionId ?? crypto.randomUUID();
+      if (options.sessionDir) {
+        this.sessionDir = options.sessionDir;
+      } else if (this.sessionStore) {
+        this.sessionDir = this.sessionStore.ensureSessionDir(this.sessionId);
+      } else {
+        throw new Error("SheetLensRuntime requires either sessionDir or sessionStore/sessionsRoot");
+      }
+      this.workbookPath = options.workbookPath;
+      this.ledger = new SessionLedger(this.sessionId);
+      this.sessionCreatedAt = new Date().toISOString();
+    }
+
+    this.workbookSha256 =
+      resumedBundle?.meta?.workbookSha256 ?? computeFileSha256Safe(this.workbookPath);
+    if (!this.sessionTitle) {
+      this.sessionTitle = this.workbookPath
+        ? path.basename(this.workbookPath)
+        : `Session ${this.sessionId.slice(0, 8)}`;
+    }
+
     this.maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
     this.peekFoldAfterTurns = options.peekFoldAfterTurns ?? DEFAULT_PEEK_FOLD_AFTER_TURNS;
+    this.searchFoldAfterTurns = options.searchFoldAfterTurns ?? this.peekFoldAfterTurns;
+    this.searchMaxChars = options.searchMaxChars ?? DEFAULT_SEARCH_MAX_CHARS;
+    this.autoCompact = options.autoCompact ?? true;
+    this.autoCompactRatio = options.autoCompactRatio ?? DEFAULT_AUTO_COMPACT_RATIO;
+    this.thrashingRatio = options.thrashingRatio ?? DEFAULT_THRASHING_RATIO;
     this.verify = options.verify ?? false;
     this.maxCriticRetries = options.maxCriticRetries ?? DEFAULT_MAX_CRITIC_RETRIES;
-    const primaryModel = options.model ?? createPlaceholderModel();
-    this.criticModel = options.criticModel ?? primaryModel;
+
+    this.primaryModel = options.model ?? createPlaceholderModel();
+    this.primaryStreamFn = options.streamFn;
+    this.criticModel = options.criticModel ?? this.primaryModel;
     this.criticStreamFn = options.criticStreamFn ?? options.streamFn;
     this.criticMaxSteps = options.criticMaxSteps ?? DEFAULT_CRITIC_MAX_STEPS;
     this.criticSystemPrompt = options.criticSystemPrompt;
     this.getApiKey = options.getApiKey;
-    this.thinkingLevel = options.thinkingLevel ?? "off";
+    this.effectiveThinkingLevel = resolveEffectiveThinkingLevel(
+      options.thinkingLevel,
+      this.primaryModel,
+      this.mode,
+    );
     this.onCriticEvent = options.onCriticEvent;
+    if (options.onRuntimeEvent) {
+      this.runtimeListeners.add(options.onRuntimeEvent);
+    }
     this.clarificationHandler = options.clarificationHandler;
-    this.ledger = new SessionLedger(this.sessionId);
+    this.memoryDir = resolveSafeMemoryDir(options, this.sessionDir);
+    this.workspaceRoot = options.workspaceRoot;
 
     this.supervisor = new WorkerSupervisor({
       ...options.supervisorOptions,
-      sessionDir: options.sessionDir,
-      workbookPath: options.workbookPath,
+      sessionDir: this.sessionDir,
+      workbookPath: this.workbookPath,
     });
 
     const tools = createSheetLensTools({
       supervisor: this.supervisor,
       ledger: this.ledger,
       clarificationHandler: this.clarificationHandler,
+      includePlanTool: this.enablePlanTool,
     });
+
+    const basePrompt = options.systemPrompt ?? DEFAULT_ANALYST_SYSTEM_PROMPT;
+    const systemPrompt =
+      this.enablePlanTool && !basePrompt.includes(UPDATE_PLAN_TOOL_NAME)
+        ? `${basePrompt}\n\n${UPDATE_PLAN_INSTRUCTION}`
+        : basePrompt;
 
     this.agent = new Agent({
       sessionId: this.sessionId,
@@ -236,31 +436,28 @@ export class SheetLensRuntime {
       getApiKey: options.getApiKey,
       toolExecution: "sequential",
       initialState: {
-        systemPrompt: options.systemPrompt ?? DEFAULT_ANALYST_SYSTEM_PROMPT,
-        model: primaryModel,
-        thinkingLevel: this.thinkingLevel,
+        systemPrompt,
+        model: this.primaryModel,
+        thinkingLevel: this.effectiveThinkingLevel,
         tools,
       },
       beforeToolCall: async ({ assistantMessage, toolCall, args }) => {
         return this.handleBeforeToolCall(assistantMessage, toolCall.name, args);
       },
-      afterToolCall: async ({ toolCall, args, result }) => {
-        if (toolCall.name === "request_clarification") {
-          this.activeClarificationRunning = false;
-        }
-        const envelope = result.structuredContent as any;
-        if (envelope && typeof envelope === "object" && "status" in envelope) {
-          this.ledger.recordToolResult(toolCall.name, args, envelope, toolCall.id);
-        }
-        return undefined;
+      afterToolCall: async ({ toolCall, args, result, isError }) => {
+        return this.handleAfterToolCall(toolCall.id, toolCall.name, args, result, isError);
       },
       transformContext: async (messages) => {
         return this.foldContextMessages(messages);
+      },
+      prepareRequest: async (request, signal) => {
+        return this.handlePrepareRequest(request.context, request.model, signal);
       },
       finishTurn: async () => {
         this.activeClarificationRunning = false;
         this.clarificationTurnAssistantMsg = null;
         this.turnCount += 1;
+        this.cumulativeTurnCount += 1;
         if (this.turnCount >= this.maxTurns) {
           this.hitTurnCap = true;
           return { action: "end" };
@@ -268,10 +465,28 @@ export class SheetLensRuntime {
         return undefined;
       },
     });
+
+    this.agent.subscribe(async (event) => {
+      await this.handleAgentEvent(event);
+    });
+
+    if (resumedBundle) {
+      const resumedMessages = buildResumedContextMessages(resumedBundle, this.primaryModel);
+      this.agent.state.messages = [...this.agent.state.messages, ...resumedMessages];
+    }
   }
 
   subscribe(listener: (event: AgentEvent, signal: AbortSignal) => Promise<void> | void): () => void {
     return this.agent.subscribe(listener);
+  }
+
+  subscribeRuntimeEvents(
+    listener: (event: SheetLensRuntimeEvent) => void | Promise<void>,
+  ): () => void {
+    this.runtimeListeners.add(listener);
+    return () => {
+      this.runtimeListeners.delete(listener);
+    };
   }
 
   abort(): void {
@@ -286,11 +501,47 @@ export class SheetLensRuntime {
     await this.supervisor.close();
   }
 
+  getEstimatedContextTokens(): { tokens: number; source: "usage" | "heuristic" } {
+    const folded = this.foldContextMessages(this.agent.state.messages);
+    return estimateContextTokens(folded);
+  }
+
+  rememberCaliber(note: string, caliberType = "manual"): { path: string; entry: string } {
+    return appendCaliberMemory(note, {
+      workbookMeta: this.ledger.workbookMeta,
+      workbookPath: this.workbookPath,
+      memoryDir: this.memoryDir,
+      caliberType,
+      source: "manual",
+    });
+  }
+
+  async compact(focus?: string): Promise<SheetLensCompactResult> {
+    const res = await this.performCompaction(this.agent.state.messages, {
+      trigger: "manual",
+      model: this.agent.state.model,
+      focus,
+    });
+    this.agent.state.messages = res.messages;
+    return res;
+  }
+
   async run(userPrompt: string, options?: SheetLensRunOptions): Promise<SheetLensRunResult> {
     this.turnCount = 0;
     this.hitTurnCap = false;
     this.activeClarificationRunning = false;
     this.clarificationTurnAssistantMsg = null;
+
+    if (!this.sessionTitle || this.sessionTitle === path.basename(this.workbookPath ?? "")) {
+      const trimmedPrompt = userPrompt.replace(/\s+/g, " ").trim();
+      if (trimmedPrompt) {
+        this.sessionTitle = trimmedPrompt.slice(0, 72);
+      }
+    }
+
+    await this.injectWorkbookMemoryIfNeeded();
+    this.persistMeta("active");
+    this.persistRollout("user_message", { text: userPrompt });
 
     await this.supervisor.ensureStarted();
     await this.agent.prompt(userPrompt);
@@ -303,12 +554,206 @@ export class SheetLensRuntime {
     const maxRetries = Math.max(0, options?.maxCriticRetries ?? this.maxCriticRetries);
 
     if (shouldVerify) {
-      let attempt = 1;
-      let packet = buildVerificationPacket(
+      const criticOutcome = await this.runVerificationLoop(maxRetries);
+      criticResults.push(...criticOutcome.criticResults);
+      totalTurnCount += criticOutcome.extraTurns;
+      anyHitTurnCap = anyHitTurnCap || criticOutcome.anyHitTurnCap;
+    }
+
+    this.persistLedger();
+    this.persistMeta("completed");
+    return this.buildRunResult(totalTurnCount, anyHitTurnCap, criticResults);
+  }
+
+  /**
+   * Sends a follow-up prompt (used e.g. by interactive multi-turn CLI/Web and resumed sessions)
+   * while preserving the existing session, ledger, DuckDB state, and conversation state.
+   */
+  async runFollowUp(
+    prompt: string,
+    options?: SheetLensRunOptions,
+  ): Promise<SheetLensRunResult> {
+    this.turnCount = 0;
+    this.hitTurnCap = false;
+    this.activeClarificationRunning = false;
+    this.clarificationTurnAssistantMsg = null;
+
+    await this.injectWorkbookMemoryIfNeeded();
+    this.persistMeta("active");
+    this.persistRollout("user_message", { text: prompt });
+
+    await this.supervisor.ensureStarted();
+    await this.agent.prompt(prompt);
+
+    let totalTurnCount = this.turnCount;
+    let anyHitTurnCap = this.hitTurnCap;
+    const criticResults: IndependentCriticResult[] = [];
+
+    const shouldVerify = options?.verify ?? false;
+    const maxRetries = Math.max(0, options?.maxCriticRetries ?? this.maxCriticRetries);
+    if (shouldVerify) {
+      const criticOutcome = await this.runVerificationLoop(maxRetries);
+      criticResults.push(...criticOutcome.criticResults);
+      totalTurnCount += criticOutcome.extraTurns;
+      anyHitTurnCap = anyHitTurnCap || criticOutcome.anyHitTurnCap;
+    }
+
+    this.persistLedger();
+    this.persistMeta("completed");
+    return this.buildRunResult(totalTurnCount, anyHitTurnCap, criticResults);
+  }
+
+  buildAuditTrailer(): MechanicalAuditTrailer {
+    return this.ledger.buildMechanicalAuditTrailer();
+  }
+
+  private async emitRuntimeEvent(event: SheetLensRuntimeEvent): Promise<void> {
+    for (const listener of this.runtimeListeners) {
+      await listener(event);
+    }
+  }
+
+  private async injectWorkbookMemoryIfNeeded(): Promise<void> {
+    if (!this.enableMemory || this.memoryInjected) {
+      return;
+    }
+    this.memoryInjected = true;
+
+    const loaded = loadWorkbookMemory({
+      workbookPath: this.workbookPath,
+      workspaceRoot: this.workspaceRoot,
+      memoryDir: this.memoryDir,
+    });
+
+    await this.emitRuntimeEvent({
+      type: "memory_loaded",
+      humanRulesPath: loaded.humanRules.path,
+      humanRulesBytes: loaded.humanRules.bytes,
+      autoMemoryPath: loaded.autoMemory.entries > 0 ? loaded.autoMemory.path : null,
+      autoMemoryEntries: loaded.autoMemory.entries,
+      autoMemoryBytes: loaded.autoMemory.bytes,
+      truncated: loaded.truncated,
+      timestamp: new Date().toISOString(),
+    });
+
+    const formatted = formatWorkbookMemoryContext(loaded);
+    if (!formatted) {
+      return;
+    }
+
+    const memUserMsg: AgentMessage = {
+      role: "user",
+      content: formatted,
+      timestamp: Date.now(),
+    };
+    const memAckMsg: AssistantMessage = {
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: "Workbook memory loaded as reference context only; all 5 deterministic verification gates remain strictly enforced.",
+        },
+      ],
+      api: this.primaryModel.api,
+      provider: this.primaryModel.provider,
+      model: this.primaryModel.id,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: Date.now(),
+    };
+
+    const current = this.agent.state.messages;
+    const systemCount = current[0]?.role === "system" ? 1 : 0;
+    this.agent.state.messages = [
+      ...current.slice(0, systemCount),
+      memUserMsg,
+      memAckMsg,
+      ...current.slice(systemCount),
+    ];
+  }
+
+  private async runVerificationLoop(maxRetries: number): Promise<{
+    criticResults: IndependentCriticResult[];
+    extraTurns: number;
+    anyHitTurnCap: boolean;
+  }> {
+    const criticResults: IndependentCriticResult[] = [];
+    let extraTurns = 0;
+    let anyHitTurnCap = false;
+
+    const handleCriticEvent = async (event: AgentEvent) => {
+      const delta = extractStreamDelta(event);
+      if (delta && delta.kind === "thinking") {
+        if (event.type === "message_update" && event.assistantMessageEvent.type === "thinking_start") {
+          this.criticThinkingStartMs = Date.now();
+        }
+        const durationMs =
+          delta.isDone && this.criticThinkingStartMs !== null
+            ? Date.now() - this.criticThinkingStartMs
+            : undefined;
+        if (delta.isDone) {
+          this.criticThinkingStartMs = null;
+        }
+        await this.emitRuntimeEvent({
+          type: "thinking_update",
+          actor: "critic",
+          delta: delta.delta,
+          fullThinking: delta.fullThinking,
+          isDone: delta.isDone,
+          ...(durationMs !== undefined ? { durationMs } : {}),
+          timestamp: new Date().toISOString(),
+        });
+      }
+      await this.onCriticEvent?.(event);
+    };
+
+    let attempt = 1;
+    let packet = buildVerificationPacket(
+      extractTextFromAssistant(findLastAssistantMessage(this.agent.state.messages)),
+      this.ledger,
+    );
+    let criticRes = await runIndependentCritic({
+      packet,
+      attempt,
+      supervisor: this.supervisor,
+      ledger: this.ledger,
+      model: this.criticModel,
+      streamFn: this.criticStreamFn,
+      maxSteps: this.criticMaxSteps,
+      thinkingLevel: this.effectiveThinkingLevel,
+      systemPrompt: this.criticSystemPrompt,
+      getApiKey: this.getApiKey,
+      onEvent: handleCriticEvent,
+    });
+    criticResults.push(criticRes);
+    this.ledger.recordCriticVerdict(criticRes.verdict);
+    this.persistRollout("critic_verdict", { ...criticRes.verdict });
+
+    let retriesUsed = 0;
+    while (criticRes.verdict.status === "FAIL" && retriesUsed < maxRetries) {
+      retriesUsed += 1;
+      this.turnCount = 0;
+      this.hitTurnCap = false;
+      this.activeClarificationRunning = false;
+      this.clarificationTurnAssistantMsg = null;
+
+      await this.agent.prompt(formatCriticRetryPrompt(criticRes.verdict));
+      extraTurns += this.turnCount;
+      anyHitTurnCap = anyHitTurnCap || this.hitTurnCap;
+
+      attempt += 1;
+      packet = buildVerificationPacket(
         extractTextFromAssistant(findLastAssistantMessage(this.agent.state.messages)),
         this.ledger,
       );
-      let criticRes = await runIndependentCritic({
+      criticRes = await runIndependentCritic({
         packet,
         attempt,
         supervisor: this.supervisor,
@@ -316,75 +761,256 @@ export class SheetLensRuntime {
         model: this.criticModel,
         streamFn: this.criticStreamFn,
         maxSteps: this.criticMaxSteps,
-        thinkingLevel: this.thinkingLevel,
+        thinkingLevel: this.effectiveThinkingLevel,
         systemPrompt: this.criticSystemPrompt,
         getApiKey: this.getApiKey,
-        onEvent: this.onCriticEvent,
+        onEvent: handleCriticEvent,
       });
       criticResults.push(criticRes);
       this.ledger.recordCriticVerdict(criticRes.verdict);
-
-      let retriesUsed = 0;
-      while (criticRes.verdict.status === "FAIL" && retriesUsed < maxRetries) {
-        retriesUsed += 1;
-        this.turnCount = 0;
-        this.hitTurnCap = false;
-        this.activeClarificationRunning = false;
-        this.clarificationTurnAssistantMsg = null;
-
-        await this.agent.prompt(formatCriticRetryPrompt(criticRes.verdict));
-        totalTurnCount += this.turnCount;
-        anyHitTurnCap = anyHitTurnCap || this.hitTurnCap;
-
-        attempt += 1;
-        packet = buildVerificationPacket(
-          extractTextFromAssistant(findLastAssistantMessage(this.agent.state.messages)),
-          this.ledger,
-        );
-        criticRes = await runIndependentCritic({
-          packet,
-          attempt,
-          supervisor: this.supervisor,
-          ledger: this.ledger,
-          model: this.criticModel,
-          streamFn: this.criticStreamFn,
-          maxSteps: this.criticMaxSteps,
-          thinkingLevel: this.thinkingLevel,
-          systemPrompt: this.criticSystemPrompt,
-          getApiKey: this.getApiKey,
-          onEvent: this.onCriticEvent,
-        });
-        criticResults.push(criticRes);
-        this.ledger.recordCriticVerdict(criticRes.verdict);
-      }
-
-      if (criticRes.verdict.status === "FAIL") {
-        this.ledger.setCriticUnresolvedConflict(true);
-      } else {
-        this.ledger.setCriticUnresolvedConflict(false);
-      }
+      this.persistRollout("critic_verdict", { ...criticRes.verdict });
     }
 
-    return this.buildRunResult(totalTurnCount, anyHitTurnCap, criticResults);
+    if (criticRes.verdict.status === "FAIL") {
+      this.ledger.setCriticUnresolvedConflict(true);
+    } else {
+      this.ledger.setCriticUnresolvedConflict(false);
+    }
+
+    return { criticResults, extraTurns, anyHitTurnCap };
   }
 
-  /**
-   * Sends a follow-up prompt (used e.g. by interactive multi-turn CLI/Web)
-   * while preserving the existing session, ledger, and conversation state.
-   */
-  async runFollowUp(prompt: string): Promise<SheetLensRunResult> {
-    this.turnCount = 0;
-    this.hitTurnCap = false;
-    this.activeClarificationRunning = false;
-    this.clarificationTurnAssistantMsg = null;
+  private async handleAgentEvent(event: AgentEvent): Promise<void> {
+    if (event.type === "message_update") {
+      const delta = extractStreamDelta(event);
+      if (delta && delta.kind === "thinking") {
+        if (event.assistantMessageEvent.type === "thinking_start") {
+          this.analystThinkingStartMs = Date.now();
+        }
+        const durationMs =
+          delta.isDone && this.analystThinkingStartMs !== null
+            ? Date.now() - this.analystThinkingStartMs
+            : undefined;
+        if (delta.isDone) {
+          this.analystThinkingStartMs = null;
+        }
+        await this.emitRuntimeEvent({
+          type: "thinking_update",
+          actor: "analyst",
+          delta: delta.delta,
+          fullThinking: delta.fullThinking,
+          isDone: delta.isDone,
+          ...(durationMs !== undefined ? { durationMs } : {}),
+          timestamp: new Date().toISOString(),
+        });
+      }
+      return;
+    }
 
-    await this.supervisor.ensureStarted();
-    await this.agent.prompt(prompt);
-    return this.buildRunResult(this.turnCount, this.hitTurnCap, []);
+    if (event.type === "tool_execution_start") {
+      this.pendingToolArgs.set(event.toolCallId, event.args);
+      this.persistRollout("tool_call", {
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        args: event.args,
+      });
+      return;
+    }
+
+    if (event.type === "tool_execution_end") {
+      this.pendingToolArgs.delete(event.toolCallId);
+      const resultObj = event.result as {
+        content?: Array<{ type: string; text?: string }>;
+        structuredContent?: ToolEnvelope<any>;
+      } | undefined;
+      const env = resultObj?.structuredContent;
+      const text = (resultObj?.content ?? [])
+        .filter((c) => c.type === "text" && typeof c.text === "string")
+        .map((c) => c.text)
+        .join("\n");
+      this.persistRollout("tool_result", {
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        isError: event.isError,
+        status: env?.status ?? (event.isError ? "error" : "ok"),
+        durationMs: event.durationMs,
+        summary: text.slice(0, 1200),
+      });
+      return;
+    }
+
+    if (event.type === "message_end" && event.message.role === "assistant") {
+      const am = event.message as AssistantMessage;
+      const text = extractTextFromAssistant(am);
+      const thinking = extractThinkingFromAssistant(am);
+      const toolCalls = am.content
+        .filter((b): b is { type: "toolCall"; id: string; name: string; arguments: any } => b.type === "toolCall")
+        .map((tc) => ({ id: tc.id, name: tc.name }));
+      this.persistRollout("assistant_message", {
+        text,
+        thinking,
+        toolCalls,
+        stopReason: am.stopReason,
+        usage: am.usage,
+      });
+      this.persistMeta("active");
+    }
   }
 
-  buildAuditTrailer(): MechanicalAuditTrailer {
-    return this.ledger.buildMechanicalAuditTrailer();
+  private async handlePrepareRequest(
+    context: { messages: AgentMessage[]; tools?: any[] },
+    model: Model<Api>,
+    signal?: AbortSignal,
+  ): Promise<{ context: { messages: AgentMessage[]; tools?: any[] } } | undefined> {
+    if (!this.autoCompact || this.autoCompactionHalted) {
+      return undefined;
+    }
+    if (!model.contextWindow || model.contextWindow <= 0) {
+      return undefined;
+    }
+
+    const folded = this.foldContextMessages(context.messages);
+    const estimate = estimateContextTokens(folded);
+    const threshold = Math.floor(model.contextWindow * this.autoCompactRatio);
+    if (estimate.tokens < threshold) {
+      return undefined;
+    }
+
+    const res = await this.performCompaction(folded, {
+      trigger: "auto",
+      model,
+      signal,
+    });
+    this.agent.state.messages = res.messages;
+    return { context: { ...context, messages: res.messages } };
+  }
+
+  private async performCompaction(
+    messages: AgentMessage[],
+    opts: {
+      trigger: "auto" | "manual";
+      model: Model<Api>;
+      focus?: string;
+      signal?: AbortSignal;
+    },
+  ): Promise<SheetLensCompactResult> {
+    const tokensBefore = estimateContextTokens(messages).tokens;
+    const preservedTables = this.ledger.activeTables.size;
+    const preservedQueries = this.ledger.executedQueries.size;
+
+    await this.emitRuntimeEvent({
+      type: "context_compaction",
+      phase: "start",
+      trigger: opts.trigger,
+      tokensBefore,
+      preservedTables,
+      preservedQueries,
+      ...(opts.focus ? { focus: opts.focus } : {}),
+      timestamp: new Date().toISOString(),
+    });
+
+    const result = await compactContext({
+      messages,
+      model: opts.model,
+      streamFn: this.primaryStreamFn,
+      ledger: this.ledger,
+      getApiKey: this.getApiKey,
+      focus: opts.focus,
+      trigger: opts.trigger,
+      signal: opts.signal,
+    });
+
+    let thrashingGuarded = false;
+    if (opts.trigger === "auto" && opts.model.contextWindow > 0) {
+      const highWatermark = Math.floor(opts.model.contextWindow * this.thrashingRatio);
+      if (result.tokensAfter >= highWatermark) {
+        this.consecutiveThrashingCount += 1;
+        if (this.consecutiveThrashingCount >= DEFAULT_MAX_CONSECUTIVE_THRASHING) {
+          this.autoCompactionHalted = true;
+          thrashingGuarded = true;
+        }
+      } else {
+        this.consecutiveThrashingCount = 0;
+      }
+    } else if (
+      opts.trigger === "manual" &&
+      opts.model.contextWindow > 0 &&
+      result.tokensAfter < Math.floor(opts.model.contextWindow * this.thrashingRatio)
+    ) {
+      this.consecutiveThrashingCount = 0;
+      this.autoCompactionHalted = false;
+    }
+
+    this.persistRollout("compaction", {
+      trigger: opts.trigger,
+      tokensBefore: result.tokensBefore,
+      tokensAfter: result.tokensAfter,
+      preservedTables: result.preservedTables,
+      preservedQueries: result.preservedQueries,
+      thrashingGuarded,
+      focus: opts.focus ?? null,
+    });
+
+    await this.emitRuntimeEvent({
+      type: "context_compaction",
+      phase: "end",
+      trigger: opts.trigger,
+      tokensBefore: result.tokensBefore,
+      tokensAfter: result.tokensAfter,
+      preservedTables: result.preservedTables,
+      preservedQueries: result.preservedQueries,
+      thrashingGuarded,
+      ...(opts.focus ? { focus: opts.focus } : {}),
+      timestamp: new Date().toISOString(),
+    });
+
+    return {
+      ...result,
+      thrashingGuarded,
+    };
+  }
+
+  private persistMeta(status: SessionStatus): void {
+    if (!this.sessionStore) return;
+    const meta: SessionMetaRecord = {
+      sessionId: this.sessionId,
+      ...(this.workbookPath ? { workbookPath: this.workbookPath, workbookName: path.basename(this.workbookPath) } : {}),
+      ...(this.workbookSha256 ? { workbookSha256: this.workbookSha256 } : {}),
+      title: this.sessionTitle,
+      modelId: this.primaryModel.id,
+      provider: this.primaryModel.provider,
+      createdAt: this.sessionCreatedAt,
+      updatedAt: new Date().toISOString(),
+      status,
+      turnCount: this.cumulativeTurnCount,
+      verify: this.verify,
+    };
+    this.sessionStore.saveMeta(meta);
+  }
+
+  private persistRollout(
+    type:
+      | "user_message"
+      | "assistant_message"
+      | "tool_call"
+      | "tool_result"
+      | "clarification"
+      | "plan_update"
+      | "compaction"
+      | "critic_verdict",
+    payload: Record<string, unknown>,
+  ): void {
+    if (!this.sessionStore) return;
+    this.sessionStore.appendRollout(this.sessionId, {
+      type,
+      turnIndex: this.cumulativeTurnCount,
+      payload,
+    });
+  }
+
+  private persistLedger(): void {
+    if (!this.sessionStore) return;
+    this.sessionStore.saveLedger(this.sessionId, this.ledger);
   }
 
   private buildRunResult(
@@ -412,6 +1038,77 @@ export class SheetLensRuntime {
     };
   }
 
+  private async handleAfterToolCall(
+    toolCallId: string,
+    toolName: string,
+    args: unknown,
+    result: { structuredContent?: unknown; isError?: boolean },
+    isError: boolean,
+  ): Promise<{ content?: Array<{ type: "text"; text: string }> } | undefined> {
+    if (toolName === "request_clarification") {
+      this.activeClarificationRunning = false;
+    }
+
+    if (toolName === UPDATE_PLAN_TOOL_NAME && !isError && !result.isError) {
+      const p = (args ?? {}) as UpdatePlanParams;
+      const snapshot: PlanSnapshot = {
+        ...(p.explanation !== undefined ? { explanation: p.explanation } : {}),
+        steps: (p.steps ?? []).map((s) => ({ ...s })),
+        updatedAt: new Date().toISOString(),
+      };
+      this.ledger.setPlan(snapshot);
+      this.persistLedger();
+      this.persistRollout("plan_update", { ...snapshot });
+      await this.emitRuntimeEvent({
+        type: "plan_update",
+        plan: snapshot,
+        timestamp: snapshot.updatedAt,
+      });
+      return {
+        content: [{ type: "text", text: "Plan updated" }],
+      };
+    }
+
+    const envelope = result.structuredContent as ToolEnvelope<any> | undefined;
+    if (envelope && typeof envelope === "object" && "status" in envelope) {
+      this.ledger.recordToolResult(toolName, args, envelope, toolCallId);
+      this.persistLedger();
+
+      if (toolName === "request_clarification" && envelope.status === "ok") {
+        const params = args as RequestClarificationParams;
+        const data = envelope.data as RequestClarificationData;
+        this.persistRollout("clarification", {
+          ambiguity_type: params.ambiguity_type,
+          summary_with_findings: params.summary_with_findings,
+          options: params.options,
+          default_option_id: params.default_option_id,
+          selected_option_id: data.selected_option_id,
+          mode: data.mode,
+          assumed: data.assumed,
+          free_text: data.free_text ?? null,
+        });
+
+        if (
+          this.enableMemory &&
+          this.mode === "interactive" &&
+          data.mode === "interactive" &&
+          !data.assumed
+        ) {
+          const note = `${params.ambiguity_type}: selected "${data.selected_option_id}"${data.free_text ? ` (${data.free_text})` : ""} — ${params.summary_with_findings.slice(0, 140)}`;
+          appendCaliberMemory(note, {
+            workbookMeta: this.ledger.workbookMeta,
+            workbookPath: this.workbookPath,
+            memoryDir: this.memoryDir,
+            caliberType: params.ambiguity_type,
+            source: "clarification",
+          });
+        }
+      }
+    }
+
+    return undefined;
+  }
+
   private handleBeforeToolCall(
     assistantMessage: AssistantMessage,
     toolName: string,
@@ -423,6 +1120,26 @@ export class SheetLensRuntime {
         block: true,
         reason: `${ERROR_CODES.CLARIFICATION_PENDING_SIBLING_BLOCKED}: Sibling tool call '${toolName}' blocked because request_clarification is pending in this turn; inspect the clarification result before issuing further tool calls.`,
       };
+    }
+
+    // Dynamic plan invariant: non-empty steps and at most 1 step with status === "in_progress".
+    if (toolName === UPDATE_PLAN_TOOL_NAME) {
+      const p = (args ?? {}) as Partial<UpdatePlanParams>;
+      const steps = Array.isArray(p.steps) ? p.steps : [];
+      if (steps.length === 0) {
+        return {
+          block: true,
+          reason: `${ERROR_CODES.INVALID_PARAMS}: update_plan requires at least 1 step in steps[].`,
+        };
+      }
+      const inProgressCount = steps.filter((s) => s.status === "in_progress").length;
+      if (inProgressCount > 1) {
+        return {
+          block: true,
+          reason: `${ERROR_CODES.INVALID_PARAMS}: update_plan allows at most 1 step with status='in_progress' at a time (found ${inProgressCount}).`,
+        };
+      }
+      return undefined;
     }
 
     // (b) Block request_clarification when exploreCallCount === 0, and validate options.
@@ -520,6 +1237,7 @@ export class SheetLensRuntime {
   /**
    * Lossless sliding-window folding for LLM context view (never mutates stored messages):
    * - Folds `peek_region` tool outputs older than `peekFoldAfterTurns` (default 4 turns)
+   * - Folds `search_workbook` tool outputs older than `searchFoldAfterTurns` OR trims oversized > `searchMaxChars` (default 4000 chars)
    * - Folds superseded `normalize_region` tool outputs
    * - Preserves active `normalize_region` table schemas, gates, and traps intact.
    */
@@ -549,6 +1267,26 @@ export class SheetLensRuntime {
         };
       }
 
+      if (tr.toolName === "search_workbook") {
+        if (turnsAgo > this.searchFoldAfterTurns) {
+          const summary = this.formatFoldedSearchSummary(tr);
+          return {
+            ...tr,
+            content: [{ type: "text", text: summary }],
+          };
+        }
+        const fullText = tr.content
+          .filter((c): c is { type: "text"; text: string } => c.type === "text")
+          .map((c) => c.text)
+          .join("\n");
+        if (fullText.length > this.searchMaxChars) {
+          return {
+            ...tr,
+            content: [{ type: "text", text: trimSearchResultText(fullText, this.searchMaxChars) }],
+          };
+        }
+      }
+
       if (tr.toolName === "normalize_region" && this.ledger.isSupersededNormalizeCall(tr.toolCallId)) {
         const summary = this.formatFoldedSupersededNormalizeSummary(tr);
         return {
@@ -571,6 +1309,17 @@ export class SheetLensRuntime {
     const sheet = String(details?.meta?.sheet ?? "unknown");
     const range = String(details?.meta?.range ?? "unknown");
     return `[folded peek_region (> ${this.peekFoldAfterTurns} turns old): sheet="${sheet}" range=${range} status=${env?.status ?? (tr.isError ? "error" : "ok")}]`;
+  }
+
+  private formatFoldedSearchSummary(tr: ToolResultMessage): string {
+    const details = tr.details as SheetLensToolDetails | undefined;
+    const env = details?.envelope as unknown as ToolEnvelope<SearchWorkbookData> | undefined;
+    if (env && env.status === "ok") {
+      const d = env.data;
+      return `[folded search_workbook (> ${this.searchFoldAfterTurns} turns old): total_matches=${d.total_matches} truncated=${d.truncated} shown=${(d.matches ?? []).length}]`;
+    }
+    const args = this.pendingToolArgs.get(tr.toolCallId) as Partial<SearchWorkbookParams> | undefined;
+    return `[folded search_workbook (> ${this.searchFoldAfterTurns} turns old): query=${JSON.stringify(args?.query ?? "")} status=${env?.status ?? (tr.isError ? "error" : "ok")}]`;
   }
 
   private formatFoldedSupersededNormalizeSummary(tr: ToolResultMessage): string {

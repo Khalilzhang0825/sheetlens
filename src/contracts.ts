@@ -109,6 +109,35 @@ export type InternalRpcName = (typeof INTERNAL_RPCS)[number];
 
 export const RUNTIME_ONLY_TOOLS = new Set<string>(["request_clarification"]);
 
+export const UPDATE_PLAN_TOOL_NAME = "update_plan" as const;
+
+export const PlanStepStatusSchema = oneOf([
+  "pending",
+  "in_progress",
+  "completed",
+  "blocked",
+]);
+export type PlanStepStatus = Static<typeof PlanStepStatusSchema>;
+
+export const PlanStepSchema = obj({
+  id: str({ minLength: 1 }),
+  title: str({ minLength: 1 }),
+  status: PlanStepStatusSchema,
+});
+export type PlanStep = Static<typeof PlanStepSchema>;
+
+export const UpdatePlanParamsSchema = obj({
+  explanation: opt(str()),
+  steps: arr(PlanStepSchema),
+});
+export type UpdatePlanParams = Static<typeof UpdatePlanParamsSchema>;
+
+export interface PlanSnapshot {
+  explanation?: string;
+  steps: PlanStep[];
+  updatedAt: string;
+}
+
 // ---------------------------------------------------------------------------
 // Shared Enums & Value Schemas
 // ---------------------------------------------------------------------------

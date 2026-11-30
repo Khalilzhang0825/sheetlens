@@ -15,6 +15,7 @@ import type {
   NormalizeRegionData,
   NormalizeRegionParams,
   PeekRegionData,
+  PlanSnapshot,
   Provenance,
   QueryCanonicalData,
   QueryColumn,
@@ -82,6 +83,23 @@ export interface TouchedRegionHazard {
   uncached_formulas: number;
   comments: number;
   gates_and_traps: GateTrapItem[];
+}
+
+export interface SerializedSessionLedger {
+  version: 1;
+  sessionId: string;
+  workbookMeta: WorkbookMetaRecord | null;
+  exploreCallCount: number;
+  tableVersions: NormalizedTableRecord[];
+  executedQueries: ExecutedQueryRecord[];
+  clarifications: AmbiguityPointRecord[];
+  deliverables: ExportDeliverableData[];
+  criticVerdicts: CriticVerdictRecord[];
+  touchedRegions: TouchedRegionHazard[];
+  criticUnresolvedConflict: boolean;
+  currentPlan: PlanSnapshot | null;
+  blockedNormalizeToolCallsByTable?: Array<[string, string[]]>;
+  supersededToolCallIds?: string[];
 }
 
 export interface MechanicalAuditTrailer {
@@ -157,6 +175,7 @@ export class SessionLedger {
   readonly touchedRegions: TouchedRegionHazard[] = [];
 
   criticUnresolvedConflict = false;
+  currentPlan: PlanSnapshot | null = null;
 
   private readonly toolCallToTableVersion = new Map<string, NormalizedTableRecord>();
   private readonly blockedNormalizeToolCallsByTable = new Map<string, string[]>();
@@ -215,6 +234,78 @@ export class SessionLedger {
 
   setCriticUnresolvedConflict(value: boolean): void {
     this.criticUnresolvedConflict = value;
+  }
+
+  setPlan(plan: PlanSnapshot): void {
+    this.currentPlan = {
+      ...(plan.explanation !== undefined ? { explanation: plan.explanation } : {}),
+      steps: plan.steps.map((s) => ({ ...s })),
+      updatedAt: plan.updatedAt,
+    };
+  }
+
+  toJSON(): SerializedSessionLedger {
+    return {
+      version: 1,
+      sessionId: this.sessionId,
+      workbookMeta: this.workbookMeta ? structuredClone(this.workbookMeta) : null,
+      exploreCallCount: this.exploreCallCount,
+      tableVersions: structuredClone(this.tableVersions),
+      executedQueries: [...this.executedQueries.values()].map((q) => structuredClone(q)),
+      clarifications: structuredClone(this.clarifications),
+      deliverables: structuredClone(this.deliverables),
+      criticVerdicts: structuredClone(this.criticVerdicts),
+      touchedRegions: structuredClone(this.touchedRegions),
+      criticUnresolvedConflict: this.criticUnresolvedConflict,
+      currentPlan: this.currentPlan ? structuredClone(this.currentPlan) : null,
+      blockedNormalizeToolCallsByTable: [...this.blockedNormalizeToolCallsByTable.entries()].map(
+        ([k, v]) => [k, [...v]],
+      ),
+      supersededToolCallIds: [...this.supersededToolCallIds],
+    };
+  }
+
+  static fromJSON(raw: SerializedSessionLedger): SessionLedger {
+    const ledger = new SessionLedger(raw.sessionId);
+    ledger.workbookMeta = raw.workbookMeta ? structuredClone(raw.workbookMeta) : null;
+    ledger.exploreCallCount = Number(raw.exploreCallCount ?? 0);
+    ledger.criticUnresolvedConflict = Boolean(raw.criticUnresolvedConflict);
+    ledger.currentPlan = raw.currentPlan ? structuredClone(raw.currentPlan) : null;
+
+    for (const tv of raw.tableVersions ?? []) {
+      const copy = structuredClone(tv);
+      ledger.tableVersions.push(copy);
+      if (copy.toolCallId) {
+        ledger.toolCallToTableVersion.set(copy.toolCallId, copy);
+      }
+      if (copy.active) {
+        ledger.activeTables.set(copy.table_id, copy);
+      }
+    }
+
+    for (const q of raw.executedQueries ?? []) {
+      ledger.executedQueries.set(q.query_id, structuredClone(q));
+    }
+    for (const c of raw.clarifications ?? []) {
+      ledger.clarifications.push(structuredClone(c));
+    }
+    for (const d of raw.deliverables ?? []) {
+      ledger.deliverables.push(structuredClone(d));
+    }
+    for (const v of raw.criticVerdicts ?? []) {
+      ledger.criticVerdicts.push(structuredClone(v));
+    }
+    for (const r of raw.touchedRegions ?? []) {
+      ledger.touchedRegions.push(structuredClone(r));
+    }
+    for (const [k, v] of raw.blockedNormalizeToolCallsByTable ?? []) {
+      ledger.blockedNormalizeToolCallsByTable.set(k, [...v]);
+    }
+    for (const id of raw.supersededToolCallIds ?? []) {
+      ledger.supersededToolCallIds.add(id);
+    }
+
+    return ledger;
   }
 
   recordToolResult(

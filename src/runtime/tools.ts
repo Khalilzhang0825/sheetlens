@@ -3,6 +3,8 @@ import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
 import {
   ERROR_CODES,
   TOOL_CONTRACT_SCHEMAS,
+  UPDATE_PLAN_TOOL_NAME,
+  UpdatePlanParamsSchema,
   type ExportDeliverableData,
   type ExportDeliverableParams,
   type InspectWorkbookData,
@@ -20,6 +22,7 @@ import {
   type SearchWorkbookData,
   type SearchWorkbookParams,
   type ToolEnvelope,
+  type UpdatePlanParams,
 } from "../contracts.js";
 import { WorkerError, type WorkerSupervisor } from "../worker/supervisor.js";
 import { ClarificationError, type ClarificationHandler } from "./clarification.js";
@@ -37,11 +40,13 @@ export interface SheetLensToolDeps {
   ledger: SessionLedger;
   clarificationHandler?: ClarificationHandler;
   toolNames?: readonly PrimitiveToolName[];
+  includePlanTool?: boolean;
 }
 
 export interface SheetLensToolDetails {
   toolName: string;
-  envelope: JsonObject;
+  envelope?: JsonObject;
+  plan?: JsonObject;
   meta?: JsonObject;
 }
 
@@ -367,11 +372,41 @@ export function createSheetLensTools(deps: SheetLensToolDeps): AgentTool<any, Sh
     requestClarificationTool,
   ];
 
-  if (!deps.toolNames) {
-    return allTools;
+  const selected = deps.toolNames
+    ? (() => {
+        const allow = new Set<string>(deps.toolNames);
+        return allTools.filter((t) => allow.has(t.name));
+      })()
+    : allTools;
+
+  if (deps.includePlanTool && !deps.toolNames) {
+    return [...selected, createUpdatePlanTool()];
   }
-  const allow = new Set<string>(deps.toolNames);
-  return allTools.filter((t) => allow.has(t.name));
+  return selected;
+}
+
+export function createUpdatePlanTool(): AgentTool<typeof UpdatePlanParamsSchema, SheetLensToolDetails> {
+  return {
+    name: UPDATE_PLAN_TOOL_NAME,
+    label: "Update Plan",
+    description:
+      "Update the active investigation plan checklist. At most one step may have status='in_progress' at a time.",
+    parameters: UpdatePlanParamsSchema,
+    executionMode: "sequential",
+    execute: async (_toolCallId, params: UpdatePlanParams) => {
+      const planPayload = {
+        ...(params.explanation !== undefined ? { explanation: params.explanation } : {}),
+        steps: params.steps.map((s) => ({ ...s })),
+      };
+      return {
+        content: [{ type: "text", text: "Plan updated" }],
+        details: {
+          toolName: UPDATE_PLAN_TOOL_NAME,
+          plan: planPayload as unknown as JsonObject,
+        },
+      };
+    },
+  };
 }
 
 export function createReadOnlyCriticTools(deps: {
