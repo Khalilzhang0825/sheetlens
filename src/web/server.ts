@@ -3,6 +3,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { ERROR_CODES } from "../contracts.js";
+import { loadDotEnvIfPresent } from "../cli/model-resolver.js";
 import type { ThinkingLevelOption } from "../runtime/sheetlens-runtime.js";
 import {
   WebSessionManager,
@@ -551,6 +552,7 @@ const isMainModule =
   fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1]);
 
 if (isMainModule) {
+  loadDotEnvIfPresent();
   const port = Number(process.env.PORT || 3456);
   const host = process.env.HOST || "127.0.0.1";
   const instance = await createWebServer({
