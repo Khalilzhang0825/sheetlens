@@ -29,6 +29,7 @@ from __future__ import annotations
 import datetime as dt
 import html
 import json
+import logging
 import math
 import re
 from dataclasses import dataclass
@@ -197,8 +198,8 @@ def _format_scalar(val: Any, fmt: str | None = None) -> str:
                 return f"{int(round(clean_num)):,}"
             try:
                 return format(clean_num, f_norm)
-            except (ValueError, TypeError):
-                pass
+            except (ValueError, TypeError) as exc:
+                logging.getLogger(__name__).debug("Invalid custom scalar format %r: %s", f_norm, exc)
 
     if isinstance(clean_num, bool):
         return "true" if clean_num else "false"
