@@ -212,6 +212,83 @@ def _format_scalar(val: Any, fmt: str | None = None) -> str:
     return str(clean_num)
 
 
+def _label_width(text: str, font_size: float = 12.5) -> float:
+    """Estimate rendered SVG text width accurately for CJK + Latin/digits (huashu-excel craft)."""
+    wide = sum(1 for ch in text if ord(ch) > 0x2E80)
+    return wide * font_size + (len(text) - wide) * font_size * 0.56
+
+
+def _truncate_svg_label(text: str, max_px: float, font_size: float = 12.5) -> str:
+    if _label_width(text, font_size) <= max_px:
+        return text
+    cut = text
+    while cut and _label_width(cut + "…", font_size) > max_px:
+        cut = cut[:-1]
+    return (cut + "…") if cut else "…"
+
+
+def _nice_num(x: float, round_it: bool) -> float:
+    if x <= 0:
+        return 1.0
+    exp = math.floor(math.log10(x))
+    frac = x / (10**exp)
+    if round_it:
+        nf = 1 if frac < 1.5 else (2 if frac < 3 else (5 if frac < 7 else 10))
+    else:
+        nf = 1 if frac <= 1 else (2 if frac <= 2 else (5 if frac <= 5 else 10))
+    return float(nf * (10**exp))
+
+
+def _nice_scale(lo: float, hi: float, ticks: int = 4) -> tuple[float, float, float]:
+    """Compute clean round axis ticks (1/2/5 × 10^n) for readable SVG charts."""
+    if hi <= lo:
+        hi = lo + 1.0
+    step = _nice_num((hi - lo) / max(ticks - 1, 1), True)
+    nice_lo = math.floor(lo / step) * step
+    nice_hi = math.ceil(hi / step) * step
+    return nice_lo, nice_hi, step
+
+
+def _fmt_axis_tick(val: float) -> str:
+    if abs(val) < 1e-12:
+        return "0"
+    a = abs(val)
+    if a >= 1e8:
+        return f"{val / 1e8:,.2f}亿"
+    if a >= 1e4:
+        return f"{val / 1e4:,.1f}万"
+    if float(val).is_integer():
+        return f"{int(round(val)):,}"
+    return f"{val:,.2f}".rstrip("0").rstrip(".")
+
+
+def _col_decimal_places(values: list[Any]) -> int:
+    """Uniform decimal places (0..2) across a numeric table column for crisp tabular scanning."""
+    decimals = 0
+    for v in values:
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            continue
+        if not math.isfinite(float(v)):
+            continue
+        for k in (0, 1, 2):
+            if round(float(v), k) == float(v):
+                decimals = max(decimals, k)
+                break
+        else:
+            decimals = 2
+    return decimals
+
+
+def _format_table_scalar(val: Any, decimals: int | None) -> str:
+    if val is None:
+        return "—"
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, (int, float)) and decimals is not None and math.isfinite(float(val)):
+        return f"{float(val):,.{decimals}f}"
+    return _format_scalar(val)
+
+
 # ---------------------------------------------------------------------------
 # Provenance badge rendering
 # ---------------------------------------------------------------------------
@@ -455,7 +532,7 @@ def _render_chart_card(
 
 
 def _render_bar_svg(chart: ReportChart, points: list[tuple[str, float]], loaded: _LoadedQuery) -> str:
-    """Render an honest zero-baseline Bar SVG (using horizontal share bars when <= 3 categories)."""
+    """Render an honest zero-baseline Bar SVG with CJK-aware spacing & round ticks."""
     y_vals = [p[1] for p in points]
     y_min = min(0.0, min(y_vals))
     y_max = max(0.0, max(y_vals))
@@ -463,44 +540,50 @@ def _render_bar_svg(chart: ReportChart, points: list[tuple[str, float]], loaded:
 
     # Small category comparisons (<= 3 categories with non-negative values): horizontal share/comparison bar layout
     if len(points) <= 3 and y_min >= 0.0:
-        width, height = 600, 70 + len(points) * 52
-        pad_left, pad_right, pad_top = 130, 90, 28
-        plot_w = width - pad_left - pad_right
+        shown_labels = [_truncate_svg_label(p[0], 180.0, 13.0) for p in points]
+        pad_l = min(max(max((_label_width(s, 13.0) for s in shown_labels), default=80.0) + 18.0, 96.0), 198.0)
+        pad_r, pad_top = 128.0, 26.0
+        row_h, gap = 30.0, 14.0
+        plot_w = 420.0
+        width = int(round(pad_l + plot_w + pad_r))
+        height = int(round(pad_top + len(points) * (row_h + gap) + 28.0))
         total_pos = sum(v for v in y_vals if v > 0) or 1.0
+        max_val = max(y_vals) if y_vals else 0.0
 
         rects: list[str] = []
-        # Zero baseline vertical axis line at x = pad_left (value 0)
-        axis_bottom = pad_top + len(points) * 44
+        axis_bottom = pad_top + len(points) * (row_h + gap) - gap + 6
         rects.append(
             f'<line class="sl-zero-baseline" data-baseline="0" '
-            f'x1="{pad_left}" y1="{pad_top - 8}" x2="{pad_left}" y2="{axis_bottom}" '
-            f'stroke="#334E68" stroke-width="2"/>'
+            f'x1="{pad_l:.1f}" y1="{pad_top - 6:.1f}" x2="{pad_l:.1f}" y2="{axis_bottom:.1f}" '
+            f'stroke="#161615" stroke-opacity="0.28" stroke-width="1.5"/>'
         )
         rects.append(
-            f'<text class="sl-axis-zero" x="{pad_left}" y="{axis_bottom + 18}" '
-            f'text-anchor="middle" font-size="11" fill="#486581">0</text>'
+            f'<text class="sl-axis-zero" x="{pad_l:.1f}" y="{axis_bottom + 18:.1f}" '
+            f'text-anchor="middle" font-size="11" fill="#78766F">0</text>'
         )
 
-        for idx, (label, val) in enumerate(points):
+        for idx, ((label, val), disp_label) in enumerate(zip(points, shown_labels)):
             color = OKABE_ITO_PALETTE[idx % len(OKABE_ITO_PALETTE)]
             bar_w = max(2.0, (val / span) * plot_w) if val > 0 else 0.0
-            row_y = pad_top + idx * 44
+            row_y = pad_top + idx * (row_h + gap)
             share_pct = (val / total_pos) * 100.0 if total_pos > 0 else 0.0
-            val_label = f"{_format_scalar(val)} ({share_pct:.1f}%)"
+            val_label = f"{_format_table_scalar(val, _col_decimal_places(y_vals))} ({share_pct:.1f}%)"
+            title_el = f"<title>{html.escape(label)}</title>" if disp_label != label else ""
+            op = "1" if val == max_val else "0.84"
             rects.append(
-                f'<text x="{pad_left - 10}" y="{row_y + 18}" text-anchor="end" '
-                f'font-size="12" fill="#102A43">{html.escape(label)}</text>'
+                f'<text x="{pad_l - 12:.1f}" y="{row_y + row_h * 0.66:.1f}" text-anchor="end" '
+                f'font-size="13" fill="#161615">{title_el}{html.escape(disp_label)}</text>'
             )
             rects.append(
                 f'<rect class="sl-bar sl-horizontal-share-bar" '
                 f'data-category="{html.escape(label, quote=True)}" '
                 f'data-value="{val}" '
-                f'x="{pad_left}" y="{row_y + 2}" width="{bar_w:.2f}" height="24" '
-                f'fill="{color}" rx="3"/>'
+                f'x="{pad_l:.1f}" y="{row_y:.1f}" width="{bar_w:.2f}" height="{row_h:.0f}" '
+                f'fill="{color}" opacity="{op}" rx="3"/>'
             )
             rects.append(
-                f'<text x="{pad_left + bar_w + 8:.2f}" y="{row_y + 18}" '
-                f'font-size="11" fill="#243B53">{html.escape(val_label)}</text>'
+                f'<text x="{pad_l + bar_w + 10:.2f}" y="{row_y + row_h * 0.66:.1f}" '
+                f'font-size="12.5" font-variant-numeric="tabular-nums" fill="#484742">{html.escape(val_label)}</text>'
             )
 
         return (
@@ -513,67 +596,91 @@ def _render_bar_svg(chart: ReportChart, points: list[tuple[str, float]], loaded:
             + "</svg>"
         )
 
-    # Standard vertical bar chart (strictly zero-based y-axis)
-    width, height = 640, 300
-    pad_left, pad_right, pad_top, pad_bottom = 64, 24, 24, 56
+    # Standard vertical bar chart (strictly zero-based y-axis with clean round ticks & gridlines)
+    nice_lo, nice_hi, step = _nice_scale(y_min, y_max, ticks=4)
+    if y_min >= 0.0:
+        nice_lo = 0.0
+    nice_span = (nice_hi - nice_lo) if (nice_hi - nice_lo) > 0 else 1.0
+
+    width, height = 720, 320
+    pad_left, pad_right, pad_top, pad_bottom = 68.0, 24.0, 28.0, 62.0
     plot_w = width - pad_left - pad_right
     plot_h = height - pad_top - pad_bottom
 
-    zero_ratio = (0.0 - y_min) / span
+    zero_ratio = (0.0 - nice_lo) / nice_span
     zero_y = pad_top + plot_h * (1.0 - zero_ratio)
 
     elems: list[str] = []
-    # Y-axis line and 0-baseline
-    elems.append(
-        f'<line x1="{pad_left}" y1="{pad_top}" x2="{pad_left}" y2="{pad_top + plot_h}" '
-        f'stroke="#BCCCDC" stroke-width="1"/>'
-    )
-    elems.append(
-        f'<line class="sl-zero-baseline" data-baseline="0" '
-        f'x1="{pad_left}" y1="{zero_y:.2f}" x2="{width - pad_right}" y2="{zero_y:.2f}" '
-        f'stroke="#334E68" stroke-width="2"/>'
-    )
-    elems.append(
-        f'<text class="sl-axis-zero" x="{pad_left - 8}" y="{zero_y + 4:.2f}" '
-        f'text-anchor="end" font-size="11" fill="#486581">0</text>'
-    )
-    elems.append(
-        f'<text x="{pad_left - 8}" y="{pad_top + 8}" '
-        f'text-anchor="end" font-size="11" fill="#486581">{html.escape(_format_scalar(y_max))}</text>'
-    )
+    # Subtle horizontal gridlines on round ticks
+    tick_val = nice_lo
+    while tick_val <= nice_hi + step * 0.001:
+        ty = pad_top + plot_h * (1.0 - (tick_val - nice_lo) / nice_span)
+        is_zero = abs(tick_val) < 1e-9
+        if is_zero:
+            elems.append(
+                f'<line class="sl-zero-baseline" data-baseline="0" '
+                f'x1="{pad_left:.1f}" y1="{ty:.2f}" x2="{width - pad_right:.1f}" y2="{ty:.2f}" '
+                f'stroke="#161615" stroke-opacity="0.32" stroke-width="1.5"/>'
+            )
+            elems.append(
+                f'<text class="sl-axis-zero" x="{pad_left - 10:.1f}" y="{ty + 4:.2f}" '
+                f'text-anchor="end" font-size="11" font-variant-numeric="tabular-nums" fill="#78766F">0</text>'
+            )
+        else:
+            elems.append(
+                f'<line x1="{pad_left:.1f}" y1="{ty:.2f}" x2="{width - pad_right:.1f}" y2="{ty:.2f}" '
+                f'stroke="#161615" stroke-opacity="0.08" stroke-width="1"/>'
+            )
+            elems.append(
+                f'<text x="{pad_left - 10:.1f}" y="{ty + 4:.2f}" '
+                f'text-anchor="end" font-size="11" font-variant-numeric="tabular-nums" fill="#78766F">'
+                f"{html.escape(_fmt_axis_tick(tick_val))}</text>"
+            )
+        tick_val += step
 
     n = len(points)
     slot_w = plot_w / max(n, 1)
-    bar_w = max(8.0, min(48.0, slot_w * 0.62))
+    bar_w = max(10.0, min(46.0, slot_w * 0.58))
+    max_abs = max((abs(v) for v in y_vals), default=0.0)
+    col_dec = _col_decimal_places(y_vals)
+    max_lbl_px = max(slot_w - 6.0, 36.0)
+    x_step = 1 if n <= 10 else max(1, n // 8)
 
     for idx, (label, val) in enumerate(points):
+        is_peak = abs(val) == max_abs and max_abs > 0
         color = OKABE_ITO_PALETTE[0]
+        op = "1" if is_peak else "0.78"
         cx = pad_left + idx * slot_w + slot_w / 2.0
         bx = cx - bar_w / 2.0
-        val_ratio = (val - y_min) / span
+        val_ratio = (val - nice_lo) / nice_span
         vy = pad_top + plot_h * (1.0 - val_ratio)
         if val >= 0:
             by = vy
             bh = max(1.5, zero_y - vy)
-            lbl_y = by - 6
+            lbl_y = by - 7
         else:
             by = zero_y
             bh = max(1.5, vy - zero_y)
             lbl_y = by + bh + 14
 
+        disp_lbl = _truncate_svg_label(label, max_lbl_px, 11.0)
+        title_el = f"<title>{html.escape(label)}: {html.escape(_format_table_scalar(val, col_dec))}</title>"
         elems.append(
             f'<rect class="sl-bar" data-category="{html.escape(label, quote=True)}" '
             f'data-value="{val}" x="{bx:.2f}" y="{by:.2f}" width="{bar_w:.2f}" height="{bh:.2f}" '
-            f'fill="{color}" rx="2"/>'
+            f'fill="{color}" opacity="{op}" rx="3">{title_el}</rect>'
         )
-        elems.append(
-            f'<text x="{cx:.2f}" y="{lbl_y:.2f}" text-anchor="middle" '
-            f'font-size="10" fill="#243B53">{html.escape(_format_scalar(val))}</text>'
-        )
-        elems.append(
-            f'<text x="{cx:.2f}" y="{pad_top + plot_h + 20}" text-anchor="middle" '
-            f'font-size="11" fill="#102A43">{html.escape(label)}</text>'
-        )
+        if n <= 12:
+            elems.append(
+                f'<text x="{cx:.2f}" y="{lbl_y:.2f}" text-anchor="middle" '
+                f'font-size="10.5" font-variant-numeric="tabular-nums" fill="#484742">'
+                f"{html.escape(_fmt_axis_tick(val))}</text>"
+            )
+        if idx % x_step == 0 or idx == n - 1:
+            elems.append(
+                f'<text x="{cx:.2f}" y="{pad_top + plot_h + 22:.1f}" text-anchor="middle" '
+                f'font-size="11" fill="#484742"><title>{html.escape(label)}</title>{html.escape(disp_lbl)}</text>'
+            )
 
     return (
         f'<svg class="sl-svg-chart sl-bar-chart" viewBox="0 0 {width} {height}" '
@@ -587,45 +694,45 @@ def _render_bar_svg(chart: ReportChart, points: list[tuple[str, float]], loaded:
 
 
 def _render_line_svg(chart: ReportChart, points: list[tuple[str, float]], loaded: _LoadedQuery) -> str:
-    """Render an honest Line SVG (with dashed trailing segment when incomplete_last_period is true)."""
-    width, height = 640, 280
-    pad_left, pad_right, pad_top, pad_bottom = 64, 28, 24, 52
+    """Render an honest Line SVG with round nice_scale ticks & dashed incomplete final period."""
+    width, height = 720, 300
+    pad_left, pad_right, pad_top, pad_bottom = 68.0, 28.0, 26.0, 52.0
     plot_w = width - pad_left - pad_right
     plot_h = height - pad_top - pad_bottom
 
     y_vals = [p[1] for p in points]
-    y_min = min(0.0, min(y_vals))
-    y_max = max(y_vals)
-    span = (y_max - y_min) if (y_max - y_min) > 0 else 1.0
+    dlo, dhi = min(y_vals), max(y_vals)
+    pad = (dhi - dlo) * 0.12 if dhi > dlo else max(abs(dhi) * 0.1, 1.0)
+    nice_lo, nice_hi, step = _nice_scale(dlo - pad, dhi + pad, ticks=4)
+    if dlo >= 0.0 and nice_lo < 0.0:
+        nice_lo = 0.0
+    span = (nice_hi - nice_lo) if (nice_hi - nice_lo) > 0 else 1.0
 
     n = len(points)
     coords: list[tuple[float, float, str, float]] = []
     for idx, (label, val) in enumerate(points):
         x = pad_left + (plot_w / 2.0 if n == 1 else (idx / (n - 1)) * plot_w)
-        y = pad_top + plot_h * (1.0 - (val - y_min) / span)
+        y = pad_top + plot_h * (1.0 - (val - nice_lo) / span)
         coords.append((x, y, label, val))
 
     color = OKABE_ITO_PALETTE[0]
     accent_color = OKABE_ITO_PALETTE[1]
     elems: list[str] = []
 
-    # Axes
-    elems.append(
-        f'<line x1="{pad_left}" y1="{pad_top}" x2="{pad_left}" y2="{pad_top + plot_h}" '
-        f'stroke="#BCCCDC" stroke-width="1"/>'
-    )
-    elems.append(
-        f'<line x1="{pad_left}" y1="{pad_top + plot_h}" x2="{width - pad_right}" y2="{pad_top + plot_h}" '
-        f'stroke="#334E68" stroke-width="1.5"/>'
-    )
-    elems.append(
-        f'<text x="{pad_left - 8}" y="{pad_top + plot_h + 4}" text-anchor="end" '
-        f'font-size="11" fill="#486581">{html.escape(_format_scalar(y_min))}</text>'
-    )
-    elems.append(
-        f'<text x="{pad_left - 8}" y="{pad_top + 8}" text-anchor="end" '
-        f'font-size="11" fill="#486581">{html.escape(_format_scalar(y_max))}</text>'
-    )
+    # Round-tick horizontal gridlines
+    tick_val = nice_lo
+    while tick_val <= nice_hi + step * 0.001:
+        ty = pad_top + plot_h * (1.0 - (tick_val - nice_lo) / span)
+        elems.append(
+            f'<line x1="{pad_left:.1f}" y1="{ty:.2f}" x2="{width - pad_right:.1f}" y2="{ty:.2f}" '
+            f'stroke="#161615" stroke-opacity="0.09" stroke-width="1"/>'
+        )
+        elems.append(
+            f'<text x="{pad_left - 10:.1f}" y="{ty + 4:.2f}" text-anchor="end" '
+            f'font-size="11" font-variant-numeric="tabular-nums" fill="#78766F">'
+            f"{html.escape(_fmt_axis_tick(tick_val))}</text>"
+        )
+        tick_val += step
 
     # Line segments
     for i in range(len(coords) - 1):
@@ -646,23 +753,29 @@ def _render_line_svg(chart: ReportChart, points: list[tuple[str, float]], loaded
                 f'stroke="{color}" stroke-width="2.5"/>'
             )
 
-    # Points & labels
+    # Points & thinned labels
+    x_step = 1 if n <= 10 else max(1, n // 8)
     for idx, (x, y, label, val) in enumerate(coords):
         is_last_inc = chart.incomplete_last_period and (idx == len(coords) - 1)
         pt_color = accent_color if is_last_inc else color
         elems.append(
             f'<circle class="sl-line-point" data-category="{html.escape(label, quote=True)}" '
-            f'data-value="{val}" cx="{x:.2f}" cy="{y:.2f}" r="4.5" '
-            f'fill="{pt_color}" stroke="#FFFFFF" stroke-width="1.5"/>'
+            f'data-value="{val}" cx="{x:.2f}" cy="{y:.2f}" r="4" '
+            f'fill="{pt_color}" stroke="#FFFFFF" stroke-width="1.5">'
+            f"<title>{html.escape(label)}: {html.escape(_format_scalar(val))}</title></circle>"
         )
-        elems.append(
-            f'<text x="{x:.2f}" y="{y - 9:.2f}" text-anchor="middle" '
-            f'font-size="10" fill="#243B53">{html.escape(_format_scalar(val))}</text>'
-        )
-        elems.append(
-            f'<text x="{x:.2f}" y="{pad_top + plot_h + 20}" text-anchor="middle" '
-            f'font-size="11" fill="#102A43">{html.escape(label)}</text>'
-        )
+        if n <= 12 or idx == 0 or idx == n - 1:
+            elems.append(
+                f'<text x="{x:.2f}" y="{y - 10:.2f}" text-anchor="middle" '
+                f'font-size="10.5" font-variant-numeric="tabular-nums" fill="#484742">'
+                f"{html.escape(_fmt_axis_tick(val))}</text>"
+            )
+        if idx % x_step == 0 or idx == n - 1:
+            disp_lbl = _truncate_svg_label(label, 72.0, 11.0)
+            elems.append(
+                f'<text x="{x:.2f}" y="{pad_top + plot_h + 22:.1f}" text-anchor="middle" '
+                f'font-size="11" fill="#484742">{html.escape(disp_lbl)}</text>'
+            )
 
     inc_attr = "true" if chart.incomplete_last_period else "false"
     return (
@@ -722,18 +835,32 @@ def _render_report_table(
 
     header_badge = _render_provenance_badge(
         loaded,
-        f"{len(display_rows)}/{len(loaded.rows)} rows",
+        f"共 {len(display_rows)}/{len(loaded.rows)} 行",
         len(loaded.rows),
         css_extra="sl-table-prov-badge",
     )
 
-    ths = "".join(f"<th>{html.escape(col)}</th>" for col in loaded.col_names)
+    # Compute uniform decimal places & numeric alignment per column (huashu-excel table craft)
+    col_numeric: dict[str, bool] = {}
+    col_decimals: dict[str, int | None] = {}
+    for col in loaded.col_names:
+        col_vals = [r.get(col) for r in display_rows]
+        nums = [v for v in col_vals if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        is_num = bool(nums) and len(nums) >= max(1, len([v for v in col_vals if v is not None]) // 2)
+        col_numeric[col] = is_num
+        col_decimals[col] = _col_decimal_places(nums) if is_num else None
+
+    ths = "".join(
+        f'<th class="{"num" if col_numeric.get(col) else ""}">{html.escape(col)}</th>'
+        for col in loaded.col_names
+    )
     trs: list[str] = []
     for r_idx, row in enumerate(display_rows):
         tds: list[str] = []
         for col in loaded.col_names:
             raw_v = row.get(col)
-            disp_v = "—" if raw_v is None else _format_scalar(raw_v)
+            is_num = isinstance(raw_v, (int, float)) and not isinstance(raw_v, bool)
+            disp_v = _format_table_scalar(raw_v, col_decimals.get(col) if is_num else None)
             cell_badge = _render_provenance_badge(
                 loaded,
                 disp_v,
@@ -742,7 +869,7 @@ def _render_report_table(
                 col_name=col,
                 css_extra="sl-table-cell-badge",
             )
-            tds.append(f"<td>{cell_badge}</td>")
+            tds.append(f'<td class="{"num" if is_num else ""}">{cell_badge}</td>')
         trs.append(f"<tr>{''.join(tds)}</tr>")
 
     return (
@@ -959,171 +1086,336 @@ def _render_audit_panel(
 
 _INLINE_CSS = """
 :root {
-  --sl-bg: #F7F9FC;
+  --sl-bg: #F9F8F4;
+  --sl-stone: #F2F0E8;
   --sl-card: #FFFFFF;
-  --sl-border: #D9E2EC;
-  --sl-text: #102A43;
-  --sl-muted: #486581;
-  --sl-blue: #0072B2;
-  --sl-orange: #E69F00;
-  --sl-green: #009E73;
-  --sl-yellow-bg: #FFF9DB;
-  --sl-danger-bg: #FFE3E3;
+  --sl-border: rgba(22, 22, 21, 0.11);
+  --sl-border-strong: rgba(22, 22, 21, 0.18);
+  --sl-text: #161615;
+  --sl-text-2: #484742;
+  --sl-muted: #78766F;
+  --sl-accent: #1F6B52;
+  --sl-accent-tint: #E9F3EE;
+  --sl-accent-border: rgba(31, 107, 82, 0.28);
+  --sl-yellow-bg: #FBF4E6;
+  --sl-danger-bg: #FCECEB;
+  --sl-serif: "Songti SC", "STSong", "Noto Serif SC", "Iowan Old Style", Georgia, serif;
+  --sl-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --sl-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
 body {
   margin: 0;
-  padding: 28px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  padding: 0;
+  font-family: var(--sl-sans);
   background: var(--sl-bg);
   color: var(--sl-text);
-  line-height: 1.6;
+  line-height: 1.78;
+  font-size: 15.5px;
+  -webkit-font-smoothing: antialiased;
 }
-.sl-container { max-width: 1120px; margin: 0 auto; }
+.sl-container {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 52px 32px 88px;
+}
 .sl-header {
-  background: var(--sl-card);
-  border: 1px solid var(--sl-border);
-  border-radius: 10px;
-  padding: 24px 28px;
-  margin-bottom: 20px;
+  margin-bottom: 32px;
+  padding-bottom: 24px;
+  border-bottom: 1.5px solid var(--sl-border-strong);
 }
-.sl-header h1 { margin: 0 0 6px 0; font-size: 24px; }
-.sl-subtitle { color: var(--sl-muted); margin: 0 0 14px 0; font-size: 14px; }
+.sl-header-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.sl-kicker {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sl-accent);
+  margin-bottom: 8px;
+}
+.sl-header h1 {
+  font-family: var(--sl-serif);
+  margin: 0 0 8px 0;
+  font-size: 31px;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  color: var(--sl-text);
+}
+.sl-subtitle {
+  color: var(--sl-muted);
+  margin: 0 0 20px 0;
+  font-size: 14.5px;
+}
+.sl-print-btn {
+  border: 1px solid var(--sl-border-strong);
+  background: var(--sl-card);
+  color: var(--sl-text-2);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.sl-print-btn:hover { border-color: var(--sl-accent); color: var(--sl-accent); background: var(--sl-accent-tint); }
 .sl-exec-summary {
-  background: #F0F4F8;
-  border-left: 4px solid var(--sl-blue);
-  padding: 14px 18px;
-  border-radius: 6px;
+  background: var(--sl-stone);
+  border-left: 3.5px solid var(--sl-accent);
+  padding: 18px 22px;
+  border-radius: 0 10px 10px 0;
+  font-size: 16px;
+  line-height: 1.8;
+  color: var(--sl-text);
 }
 .sl-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 14px;
-  margin-bottom: 22px;
+  margin-bottom: 36px;
 }
 .sl-kpi-card {
   background: var(--sl-card);
   border: 1px solid var(--sl-border);
-  border-radius: 8px;
-  padding: 16px 18px;
+  border-radius: 11px;
+  padding: 18px 20px;
 }
-.sl-kpi-label { font-size: 13px; color: var(--sl-muted); margin-bottom: 8px; }
+.sl-kpi-label {
+  font-size: 12.5px;
+  color: var(--sl-muted);
+  margin-bottom: 8px;
+}
 .sl-section {
-  background: var(--sl-card);
-  border: 1px solid var(--sl-border);
-  border-radius: 10px;
-  padding: 22px 26px;
-  margin-bottom: 20px;
+  margin-bottom: 44px;
 }
-.sl-section h2 { margin-top: 0; font-size: 19px; border-bottom: 1px solid var(--sl-border); padding-bottom: 8px; }
+.sl-section h2 {
+  font-family: var(--sl-serif);
+  margin: 0 0 14px 0;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--sl-border-strong);
+}
+.sl-section-body {
+  font-size: 15.5px;
+  color: var(--sl-text-2);
+  margin-bottom: 18px;
+}
 .sl-card-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
-  gap: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
   margin-top: 16px;
 }
 .sl-chart-card, .sl-table-card {
+  background: var(--sl-card);
   border: 1px solid var(--sl-border);
-  border-radius: 8px;
-  padding: 14px 16px;
-  background: #FAFCFF;
+  border-radius: 12px;
+  padding: 20px 22px;
 }
 .sl-card-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin-bottom: 14px;
 }
-.sl-chart-title, .sl-table-title { margin: 0; font-size: 15px; }
+.sl-chart-title, .sl-table-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--sl-text);
+}
 .sl-svg-chart { width: 100%; height: auto; display: block; }
-.sl-chart-warning { font-size: 12px; color: #8D2B0B; margin-top: 6px; }
+.sl-chart-warning { font-size: 12.5px; color: #9A5509; margin-top: 10px; }
 .sl-table-scroll { overflow-x: auto; }
 .sl-data-table, .sl-audit-table {
   width: 100%;
   border-collapse: collapse;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.sl-data-table th, .sl-audit-table th {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sl-muted);
+  padding: 9px 12px;
+  text-align: left;
+  border-bottom: 1.5px solid var(--sl-border-strong);
+  white-space: nowrap;
+}
+.sl-data-table th.num { text-align: right; }
+.sl-data-table td, .sl-audit-table td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--sl-border);
+  text-align: left;
+  color: var(--sl-text);
+}
+.sl-data-table td.num {
+  text-align: right;
+  font-family: var(--sl-mono);
   font-size: 13px;
 }
-.sl-data-table th, .sl-data-table td, .sl-audit-table th, .sl-audit-table td {
-  border: 1px solid var(--sl-border);
-  padding: 7px 10px;
-  text-align: left;
-}
-.sl-data-table th, .sl-audit-table th { background: #E8EEF5; font-weight: 600; }
+.sl-data-table tbody tr:last-child td { border-bottom: none; }
+.sl-data-table tbody tr:hover td { background: rgba(31, 107, 82, 0.04); }
+
+/* Provenance interactive badges: crisp inline pill in narrative/KPI, clean borderless text in tables */
 .sl-prov-badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  background: #E6F6FF;
-  border: 1px solid #84C5F4;
-  color: #035388;
-  border-radius: 999px;
-  padding: 2px 9px;
-  font-size: 13px;
+  gap: 5px;
+  background: var(--sl-accent-tint);
+  border: 1px solid var(--sl-accent-border);
+  color: var(--sl-accent);
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 13.5px;
+  font-weight: 600;
   font-family: inherit;
   cursor: pointer;
+  vertical-align: baseline;
+  transition: background 140ms ease, color 140ms ease;
 }
-.sl-prov-badge:hover { background: #BAE3FF; }
-.sl-kpi-badge { font-size: 18px; font-weight: 700; padding: 4px 12px; }
-.sl-prov-chip {
+.sl-prov-badge:hover { background: var(--sl-accent); color: #FFFFFF; }
+.sl-prov-badge:hover .sl-prov-chip { background: rgba(255,255,255,0.2); color: #FFFFFF; }
+.sl-kpi-badge {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--sl-text);
+  font-size: 27px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+}
+.sl-kpi-badge:hover { background: transparent; color: var(--sl-accent); }
+.sl-kpi-badge .sl-prov-chip {
   font-size: 11px;
-  font-weight: 500;
-  background: #FFFFFF;
-  color: #0B69A3;
-  border-radius: 999px;
+  background: var(--sl-accent-tint);
+  color: var(--sl-accent);
+  border: 1px solid var(--sl-accent-border);
   padding: 1px 6px;
+  border-radius: 5px;
+  font-weight: 500;
 }
+.sl-table-cell-badge {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  border-radius: 0;
+  border-bottom: 1px dashed transparent;
+}
+.sl-table-cell-badge:hover {
+  background: transparent;
+  color: var(--sl-accent);
+  border-bottom-color: var(--sl-accent);
+}
+.sl-table-cell-badge .sl-prov-chip { display: none; }
+.sl-prov-chip {
+  font-family: var(--sl-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  background: rgba(255, 255, 255, 0.85);
+  color: var(--sl-accent);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+
+/* Mechanical Audit & Disclosures Appendix (warm editorial card) */
 .sl-audit-panel {
   background: var(--sl-card);
-  border: 2px solid #BCCCDC;
-  border-radius: 10px;
-  padding: 22px 26px;
-  margin-top: 24px;
+  border: 1px dashed var(--sl-border-strong);
+  border-radius: 12px;
+  padding: 24px 28px;
+  margin-top: 48px;
 }
-.sl-audit-meta { display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; margin-bottom: 14px; }
-.sl-alert { padding: 12px 16px; border-radius: 6px; margin-bottom: 14px; font-size: 13px; }
-.sl-alert-danger { background: var(--sl-danger-bg); border: 1px solid #E12D39; color: #610404; }
-.sl-alert-warn { background: var(--sl-yellow-bg); border: 1px solid #F0B429; color: #5C4813; }
+.sl-audit-panel h2 {
+  font-family: var(--sl-serif);
+  margin: 0 0 6px 0;
+  font-size: 18px;
+}
+.sl-audit-panel h3 {
+  font-size: 14.5px;
+  margin: 20px 0 8px;
+  color: var(--sl-text);
+}
+.sl-audit-subtitle {
+  font-size: 13px;
+  color: var(--sl-muted);
+  margin: 0 0 16px;
+}
+.sl-audit-meta { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12.5px; color: var(--sl-muted); margin-bottom: 16px; }
+.sl-audit-list { margin: 6px 0 12px 18px; padding: 0; font-size: 13.5px; color: var(--sl-text-2); }
+.sl-audit-list li { margin-bottom: 6px; }
+.sl-empty { font-size: 13px; color: var(--sl-muted); margin: 4px 0 10px; }
+.sl-alert { padding: 12px 16px; border-radius: 8px; margin-bottom: 14px; font-size: 13.5px; }
+.sl-alert-danger { background: var(--sl-danger-bg); border: 1px solid rgba(184, 50, 39, 0.35); color: #7A1B14; }
+.sl-alert-warn { background: var(--sl-yellow-bg); border: 1px solid rgba(166, 96, 12, 0.35); color: #704108; }
 .sl-tag {
   display: inline-block;
   padding: 1px 7px;
   border-radius: 4px;
-  background: #E8EEF5;
-  font-size: 12px;
-  font-family: monospace;
+  background: var(--sl-stone);
+  font-size: 11.5px;
+  font-family: var(--sl-mono);
 }
 .sl-sql-code {
-  background: #102A43;
-  color: #F0F4F8;
-  padding: 8px 12px;
-  border-radius: 6px;
-  font-size: 12px;
+  background: var(--sl-stone);
+  color: var(--sl-text);
+  border: 1px solid var(--sl-border);
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-family: var(--sl-mono);
+  font-size: 11.5px;
   overflow-x: auto;
   margin: 6px 0 0 0;
 }
 #sl-prov-drawer {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
+  right: 22px;
+  bottom: 22px;
   width: 420px;
   max-width: calc(100vw - 40px);
   max-height: 75vh;
   overflow-y: auto;
-  background: #FFFFFF;
-  border: 2px solid var(--sl-blue);
-  border-radius: 10px;
-  box-shadow: 0 12px 32px rgba(16, 42, 67, 0.22);
-  padding: 18px;
+  background: var(--sl-card);
+  border: 1.5px solid var(--sl-accent);
+  border-radius: 12px;
+  box-shadow: 0 14px 36px rgba(22, 22, 21, 0.16);
+  padding: 18px 20px;
   display: none;
   z-index: 9999;
+  font-size: 13.5px;
 }
 #sl-prov-drawer.sl-open { display: block; }
 .sl-drawer-close {
   float: right;
-  border: none;
-  background: #E8EEF5;
-  border-radius: 4px;
-  padding: 4px 8px;
+  border: 1px solid var(--sl-border);
+  background: var(--sl-stone);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
   cursor: pointer;
+}
+@media (max-width: 640px) {
+  .sl-container { padding: 28px 16px 56px; }
+  .sl-header h1 { font-size: 24px; }
+}
+@media print {
+  body { background: #FFFFFF; }
+  .sl-container { padding: 0; max-width: 100%; }
+  .sl-print-btn, #sl-prov-drawer { display: none !important; }
+  .sl-chart-card, .sl-table-card, .sl-kpi-card { break-inside: avoid; }
 }
 """
 
@@ -1264,8 +1556,14 @@ def export_html_report(
 <body>
 <div class="sl-container">
   <header class="sl-header">
-    <h1>{html.escape(spec.title)}</h1>
-    {subtitle_html}
+    <div class="sl-header-top">
+      <div>
+        <div class="sl-kicker">SheetLens 可溯源数据分析报告</div>
+        <h1>{html.escape(spec.title)}</h1>
+        {subtitle_html}
+      </div>
+      <button type="button" class="sl-print-btn" onclick="window.print()">打印 / 保存 PDF</button>
+    </div>
     <div class="sl-exec-summary">{exec_summary_html}</div>
   </header>
   {kpi_grid_html}

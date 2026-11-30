@@ -85,7 +85,8 @@ export const INTERACTIVE_COMMUNICATION_GUIDANCE = `User-Facing Communication & F
    - Use standard Markdown tables (\`| 列名 | 数值 | 说明 |\` with \`| --- | ---: | --- |\` separator rows) for any multi-item breakdown, ranking, comparison, or anomaly list. Always specify units clearly.
    - Use \`## 异常与风险提醒\` (or \`## Anomalies & Data Risks\`) when hidden rows, subtotal mismatches, missing values, formula errors, or outliers were spotted.
    - Use \`## 建议与后续操作\` (or \`## Next Steps\`) with concise actionable recommendations.
-3. Everyday Clarification Prompts: Whenever you call request_clarification, explain clearly in plain business terms: (a) what exact numbers or anomaly you found in which sheet/row, (b) what business rule you need the user to confirm, and (c) how each option affects the final result—so a non-technical user can decide immediately.`;
+3. Everyday Clarification Prompts: Whenever you call request_clarification, explain clearly in plain business terms: (a) what exact numbers or anomaly you found in which sheet/row, (b) what business rule you need the user to confirm, and (c) how each option affects the final result—so a non-technical user can decide immediately.
+4. Executive HTML Report Export: Whenever the user asks for an HTML report or shareable briefing, invoke export_deliverable(format="html_report") with a clear conclusion-driven title, 2-4 high-signal kpi_cards, and well-structured sections pairing tables with honest bar/line charts (all values bound via {{q_XX[row].col}} slots).`;
 
 export type ThinkingLevelOption = ThinkingLevel | "auto";
 export type SheetLensRuntimeMode = "interactive" | "eval";
