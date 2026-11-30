@@ -44,6 +44,11 @@ Check rigorously for:
 3. sample_overlap: cross-claim overlap, double-counting, or hidden/summary rows contaminating comparisons.
 4. derived_or_window_bias: misleading ratios, small-base rates, unaddressed incomplete trailing periods, or broken YoY/MoM windows.
 
+Efficiency & Severity Rules:
+- If the VerificationPacket already contains executed SQL results and provenance that cleanly support every figure and caveat in the answer, emit PASS immediately in 1 step without calling redundant tools.
+- Only call peek_region or query_canonical when checking a concrete suspected discrepancy, missing caveat, or unexecuted caliber.
+- Reserve FAIL strictly for factual/numeric errors, unexecuted calibers, double-counting, or missing material caveats that mislead the conclusion—never stylistic nitpicks.
+
 Return ONLY a strict JSON object (no surrounding prose) matching:
 {
   "status": "PASS" | "WARN" | "FAIL",
@@ -353,6 +358,12 @@ export async function runIndependentCritic(
       tools: criticTools,
     },
     beforeToolCall: async ({ toolCall, args }) => {
+      if (maxSteps > 1 && steps >= maxSteps - 1) {
+        return {
+          block: true,
+          reason: `Step budget reached (${steps}/${maxSteps}). Do not call more tools; output ONLY your strict JSON verdict now based on the evidence already gathered.`,
+        };
+      }
       if (!readOnlyAllowSet.has(toolCall.name)) {
         return {
           block: true,
@@ -375,6 +386,23 @@ export async function runIndependentCritic(
             reason: `${ERROR_CODES.TABLE_NOT_ALLOWED}: Critic query_canonical blocked (missing=[${missing.join(", ")}], soft_blocked=[${softBlocked.join(", ")}]).`,
           };
         }
+      }
+      return undefined;
+    },
+    afterToolCall: async ({ result }) => {
+      if (maxSteps > 1 && steps === maxSteps - 2) {
+        const existing = (result.content ?? []).filter(
+          (c): c is { type: "text"; text: string } => c.type === "text" && typeof c.text === "string",
+        );
+        const joined = existing.map((c) => c.text).join("\n");
+        return {
+          content: [
+            {
+              type: "text",
+              text: `${joined}\n[Critic Step Budget: ${steps + 1}/${maxSteps} steps used. Your next turn is the FINAL step—do NOT call any more tools; output ONLY your strict JSON verdict.]`,
+            },
+          ],
+        };
       }
       return undefined;
     },

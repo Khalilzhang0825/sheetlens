@@ -605,6 +605,43 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
     if g4_scan.blocked:
         items, verdicts = evaluate_gate_4_block(sheet, g4_scan, table_id)
         err_code = ErrorCode.FORMULA_ERROR if g4_scan.formula_errors else ErrorCode.UNCACHED_FORMULA
+        bad_cells = [*g4_scan.formula_errors, *g4_scan.uncached_formulas]
+        bad_cols = sorted({c.col for c in bad_cells})
+        bad_rows = sorted({c.row for c in bad_cells})
+        bad_col_letters = [col_letter(c) for c in bad_cols]
+        hard_actions: list[NextAction] = []
+        if bad_cols and bad_cols[0] > c1:
+            clean_prefix_range = range_ref(r1, c1, r2, bad_cols[0] - 1)
+            suggested_norm: dict[str, Any] = {
+                "sheet": sheet.name,
+                "data_range": clean_prefix_range,
+                "table_name": params.table_name,
+                "header_rows": header_rows,
+            }
+            if params.hierarchy_col is not None:
+                suggested_norm["hierarchy_col"] = params.hierarchy_col
+            hard_actions.append(
+                NextAction(
+                    tool="normalize_region",
+                    reason=(
+                        f"G4_FORMULA_FIDELITY is a non-overridable HARD_BLOCK (override_gates CANNOT bypass it). "
+                        f"Flagged cells are in column(s) {bad_col_letters} (rows {bad_rows}). "
+                        f"RECOMMENDED: Normalize clean source columns '{clean_prefix_range}' (do NOT drop valid rows via exclude_rows!) "
+                        f"and compute derived ratios in DuckDB SQL; inspect & disclose the broken cells via peek_region."
+                    ),
+                    suggested_params=suggested_norm,
+                )
+            )
+        hard_actions.append(
+            NextAction(
+                tool="peek_region",
+                reason=(
+                    f"Inspect the flagged formula error / uncached cells in column(s) {bad_col_letters} (rows {bad_rows}) "
+                    "so you can report exact source formulas and never fabricate values."
+                ),
+                suggested_params={"sheet": sheet.name, "range": source_range},
+            )
+        )
         return envelope(
             "hard_blocked",
             {
@@ -620,13 +657,7 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
             error_code=err_code,
             gates_and_traps=items,
             ledger_ref=LedgerRef(table_id=table_id),
-            next_actions=[
-                NextAction(
-                    tool="peek_region",
-                    reason="Inspect the flagged formula error or uncached formula cells",
-                    suggested_params={"sheet": sheet.name, "range": source_range},
-                )
-            ],
+            next_actions=hard_actions,
         )
 
     # 2. Extract rows & columns (standard or transposed, plus optional unpivot).
@@ -760,6 +791,41 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
     hidden_in_region = sorted(
         r for r in range((max(header_rows) + 1) if header_rows else r1, r2 + 1) if sheet.is_row_hidden(r)
     )
+    hidden_row_labels: dict[int, str] = {}
+    hidden_numeric_impact: list[dict[str, Any]] = []
+    if hidden_in_region and not params.transpose:
+        summary_row_set = {s.row for s in excluded_summary_rows}
+        detail_rows_all = [r for r in all_source_rows_in_order if r not in summary_row_set]
+        detail_rows_vis = [r for r in detail_rows_all if not sheet.is_row_hidden(r)]
+        for hr in hidden_in_region[:6]:
+            for cc in range(c1, min(c2 + 1, c1 + 4)):
+                val = sheet.value(hr, cc)
+                if isinstance(val, str) and val.strip():
+                    hidden_row_labels[hr] = val.strip()[:40]
+                    break
+        from .gates import _numeric_cell_in_unit, is_summable_column
+        for idx, prof in enumerate(g2_profiles):
+            sc = g2_cols[idx].source_col
+            if sc is None:
+                continue
+            if not is_summable_column(sheet, prof, g2_cols[idx].raw_name, sc, detail_rows_all):
+                continue
+            t_unit = (params.unit_map or {}).get(prof.name) or (params.unit_map or {}).get(col_letter(sc)) or prof.declared_unit
+            all_vals = [n for r in detail_rows_all if (n := _numeric_cell_in_unit(sheet.value(r, sc), t_unit)) is not None]
+            vis_vals = [n for r in detail_rows_vis if (n := _numeric_cell_in_unit(sheet.value(r, sc), t_unit)) is not None]
+            if not all_vals:
+                continue
+            sum_all = round(float(sum(all_vals)), 6)
+            sum_vis = round(float(sum(vis_vals)), 6)
+            delta = round(sum_all - sum_vis, 6)
+            if abs(delta) > 1e-6:
+                hidden_numeric_impact.append({
+                    "column": prof.name,
+                    "visible_sum": sum_vis,
+                    "incl_hidden_sum": sum_all,
+                    "hidden_delta": delta,
+                })
+
     g3_items, g3_verdicts = evaluate_gate_3(
         sheet,
         table_id,
@@ -768,6 +834,8 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
         hidden_rows_in_region=hidden_in_region,
         excluded_hidden_rows=excluded_hidden_rows,
         include_hidden_rows=params.include_hidden_rows,
+        hidden_row_labels=hidden_row_labels,
+        hidden_numeric_impact=hidden_numeric_impact,
     )
     g4_pass = GateVerdict(
         gate_id="G4_FORMULA_FIDELITY",
@@ -866,13 +934,26 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
     )
 
     if blocked:
-        return envelope(
-            "soft_blocked",
-            data,
-            error_code=remaining_blocks[0].id or GATE_STRUCTURE,
-            gates_and_traps=all_items,
-            ledger_ref=LedgerRef(table_id=table_id),
-            next_actions=[
+        block_ids = {b.id for b in remaining_blocks}
+        block_actions: list[NextAction] = []
+        if "G5_UNIT_SCALE" in block_ids:
+            block_actions.append(
+                NextAction(
+                    tool="request_clarification",
+                    reason="Mixed units detected; call request_clarification(ambiguity_type='unit_conflict') if the user's question depends on unit interpretation, then retry normalize_region with unit_map or reasoned override_gates",
+                    suggested_params={"ambiguity_type": "unit_conflict"},
+                )
+            )
+        if "G2_SUMMARY_RECONCILIATION" in block_ids:
+            block_actions.append(
+                NextAction(
+                    tool="normalize_region",
+                    reason="Reconciliation mismatch detected; if the user already specified detail-recompute or audit-only, retry with reasoned override_gates directly. Only call request_clarification(ambiguity_type='reconciliation_mismatch') if the user's question is ambiguous about which figure to trust.",
+                    suggested_params={"sheet": sheet.name, "data_range": source_range, "table_name": params.table_name},
+                )
+            )
+        if not block_actions:
+            block_actions.extend([
                 NextAction(
                     tool="peek_region",
                     reason="Inspect headers/rows/units/summaries to fix parameters or verify source evidence",
@@ -883,7 +964,14 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
                     reason="Retry with corrected unit_map/header_rows/data_range or reasoned override_gates",
                     suggested_params={"sheet": sheet.name, "data_range": source_range, "table_name": params.table_name},
                 ),
-            ],
+            ])
+        return envelope(
+            "soft_blocked",
+            data,
+            error_code=remaining_blocks[0].id or GATE_STRUCTURE,
+            gates_and_traps=all_items,
+            ledger_ref=LedgerRef(table_id=table_id),
+            next_actions=block_actions,
         )
 
     return envelope(

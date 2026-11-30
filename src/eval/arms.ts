@@ -285,16 +285,25 @@ async function runBarePythonArm(
 
     const messages = agent.state.messages;
     let answerText = "";
+    let lastAssistant: AssistantMessage | undefined;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if (m.role === "assistant") {
-        answerText = (m as AssistantMessage).content
+        lastAssistant = m as AssistantMessage;
+        answerText = lastAssistant.content
           .filter((b): b is { type: "text"; text: string } => b.type === "text")
           .map((b) => b.text)
           .join("\n")
           .trim();
         break;
       }
+    }
+    const stateErr = agent.state.errorMessage;
+    if (typeof stateErr === "string" && stateErr.trim().length > 0) {
+      errorMsg = stateErr.trim();
+    } else if (lastAssistant?.stopReason === "error") {
+      errorMsg =
+        lastAssistant.errorMessage?.trim() || "Model stream terminated with an unknown error";
     }
 
     const usage = sumAssistantUsage(messages as Array<{ role: string; usage?: AssistantMessage["usage"] }>);
@@ -516,7 +525,11 @@ async function runSheetLensArm(
       turns: runRes.turnCount,
       source_sha256_before: shaBefore,
       source_sha256_after: shaAfter,
-      error: null,
+      error:
+        runRes.errorMessage ??
+        (runRes.stoppedReason === "error"
+          ? "Model stream terminated with an unknown error"
+          : null),
     };
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -553,9 +566,24 @@ async function runSheetLensArm(
   }
 }
 
-export async function runArmOnTask(options: RunArmOptions): Promise<ArmTaskResult> {
-  if (options.arm === "arm_a" || options.arm === "arm_b") {
-    return runBarePythonArm(options.arm, options);
+function isTransientZeroTokenError(res: ArmTaskResult): boolean {
+  if (!res.error || res.total_tokens !== 0 || res.answer_text.trim().length > 0) {
+    return false;
   }
-  return runSheetLensArm(options.arm, options);
+  // Never retry billing/auth errors such as 402 Insufficient Balance or 401 Unauthorized.
+  if (/\b(401|402|403)\b|insufficient_balance|invalid_api_key/i.test(res.error)) {
+    return false;
+  }
+  return true;
+}
+
+export async function runArmOnTask(options: RunArmOptions): Promise<ArmTaskResult> {
+  const runOnce = () =>
+    options.arm === "arm_a" || options.arm === "arm_b"
+      ? runBarePythonArm(options.arm, options)
+      : runSheetLensArm(options.arm, options);
+  const first = await runOnce();
+  if (!isTransientZeroTokenError(first)) return first;
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  return runOnce();
 }

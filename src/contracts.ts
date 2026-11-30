@@ -381,6 +381,7 @@ export const SheetMapSchema = obj({
   uncached_formulas: int(),
   comments: int(),
   regions: opt(arr(TableRegionSchema)),
+  context_notes: opt(arr(str())),
 });
 export type SheetMap = Static<typeof SheetMapSchema>;
 

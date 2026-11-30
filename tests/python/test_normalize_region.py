@@ -423,6 +423,9 @@ def test_real_synthetic_workbooks_normalize_and_hard_block(tmp_path):
     with SessionContext(tmp_path / "s8", SYNTH_DIR / "08_expense_allocation_hierarchy.xlsx") as ctx:
         blk = _call(ctx, "normalize_region", {"sheet": "费用分摊", "region_id": "费用分摊!R1", "table_name": "exp_all"})
         assert blk["status"] == "hard_blocked"
+        norm_actions = [a for a in blk["next_actions"] if a["tool"] == "normalize_region"]
+        assert norm_actions and norm_actions[0]["suggested_params"]["data_range"] == "A4:C16"
+        assert "HARD_BLOCK" in norm_actions[0]["reason"]
         ok_sub = _call(
             ctx,
             "normalize_region",

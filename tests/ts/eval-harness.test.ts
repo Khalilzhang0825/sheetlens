@@ -10,7 +10,7 @@ import {
   type FauxResponseStep,
 } from "@earendil-works/pi-ai";
 import { BARE_MINIMAL_PROMPT, CHECKLIST_ANTI_ERROR_PROMPT } from "../../src/eval/arms.js";
-import { runEvalCli } from "../../src/eval/cli.js";
+import { parseEvalCliArgs, runEvalCli } from "../../src/eval/cli.js";
 import { loadEvalTasks } from "../../src/eval/loaders.js";
 import { runEvaluation } from "../../src/eval/runner.js";
 import { aggregateTrackScores, scoreTask } from "../../src/eval/scorers.js";
@@ -557,5 +557,20 @@ describe("3-Arm Ablation Eval Harness & 5-Metric Bucketed Scorers (Offline)", ()
     expect(scored.provenance_accurate).toBe(false);
     expect(scored.ambiguity_false_positive).toBe(true);
     expect(scored.failure_categories).toContain("missing_provenance");
+  });
+
+  it("stratifies limited sampling across workbooks/buckets and parses --concurrency", () => {
+    const limited = loadEvalTasks({ track: "synthetic", limit: 10 }).synthetic;
+    expect(limited).toHaveLength(10);
+    const distinctWorkbooks = new Set(limited.map((t) => t.workbook_rel_path));
+    expect(distinctWorkbooks.size).toBe(10);
+    expect(limited.some((t) => t.bucket === "Open-Ended")).toBe(true);
+    expect(limited.some((t) => t.is_ambiguity_task)).toBe(true);
+
+    const parsed = parseEvalCliArgs(["--track", "synthetic", "--concurrency", "4"]);
+    expect(parsed.kind).toBe("run");
+    if (parsed.kind === "run") {
+      expect(parsed.options.concurrency).toBe(4);
+    }
   });
 });

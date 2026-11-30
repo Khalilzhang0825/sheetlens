@@ -77,6 +77,9 @@ function formatEnvelopeForModel(toolName: string, envelope: ToolEnvelope<any>): 
           parts.push(
             `  sheet "${s.name}" [${s.state}] dim=${s.dimensions ?? "empty"} hidden_rows=${s.hidden_rows} filtered=${s.filtered_rows} formula_err=${s.formula_errors} uncached=${s.uncached_formulas} comments=${s.comments}${regionStr ? ` regions=[${regionStr}]` : ""}`,
           );
+          if ((s.context_notes?.length ?? 0) > 0) {
+            parts.push(`    notes=${JSON.stringify(s.context_notes)}`);
+          }
         }
       } else {
         parts.push(JSON.stringify(envelope.data));
@@ -136,6 +139,43 @@ function formatEnvelopeForModel(toolName: string, envelope: ToolEnvelope<any>): 
         if ((d.excluded_hidden_rows?.length ?? 0) > 0) {
           parts.push(`  excluded_hidden_rows=${JSON.stringify(d.excluded_hidden_rows)}`);
         }
+        const rawData = envelope.data as Record<string, unknown>;
+        if (Array.isArray(rawData.formula_errors) && rawData.formula_errors.length > 0) {
+          parts.push(`  formula_errors=${JSON.stringify(rawData.formula_errors)}`);
+        }
+        if (Array.isArray(rawData.uncached_formulas) && rawData.uncached_formulas.length > 0) {
+          parts.push(`  uncached_formulas=${JSON.stringify(rawData.uncached_formulas)}`);
+        }
+        const recChecks = d.reconciliation_checks ?? [];
+        if (recChecks.length > 0) {
+          const mismatches = recChecks.filter((c) => !c.ok);
+          const matchedTotals = recChecks.filter((c) => c.ok && c.level === "total");
+          if (mismatches.length > 0) {
+            const mStr = mismatches
+              .slice(0, 8)
+              .map((m) => {
+                const deltaNum = typeof m.delta === "number" ? m.delta : 0;
+                const deltaStr = `${deltaNum >= 0 ? "+" : ""}${deltaNum}`;
+                return `MISMATCH r${m.summary_row}[${m.level}] ${m.column}(${m.cells?.[0] ?? ""}): recorded=${m.recorded} vs detail_sum=${m.recomputed} (delta=${deltaStr})`;
+              })
+              .join("; ");
+            parts.push(`  reconciliation_mismatches: ${mStr}`);
+          }
+          if (matchedTotals.length > 0) {
+            const byRow = new Map<number, string[]>();
+            for (const mt of matchedTotals) {
+              const list = byRow.get(mt.summary_row) ?? [];
+              if (list.length < 14) {
+                list.push(`${mt.column}=${mt.recorded}(${mt.cells?.[0] ?? ""})`);
+              }
+              byRow.set(mt.summary_row, list);
+            }
+            const tStr = [...byRow.entries()]
+              .map(([r, colsList]) => `r${r}[total] MATCH detail_sum (diff=0): ${colsList.join(", ")}`)
+              .join(" | ");
+            parts.push(`  reconciliation_totals: ${tStr}`);
+          }
+        }
       } else {
         parts.push(JSON.stringify(envelope.data));
       }
@@ -174,6 +214,9 @@ function formatEnvelopeForModel(toolName: string, envelope: ToolEnvelope<any>): 
         parts.push(
           `mode=${d.mode} ambiguity_type=${d.ambiguity_type} selected_option_id=${d.selected_option_id} assumed=${d.assumed}${d.free_text ? ` free_text=${JSON.stringify(d.free_text)}` : ""}`,
         );
+        parts.push(
+          "  reminder: Your final response must be completely self-contained with all verified figures, tables, and [q_XX] citations—do not assume earlier tool-turn draft text is visible.",
+        );
       } else {
         parts.push(JSON.stringify(envelope.data));
       }
@@ -185,7 +228,23 @@ function formatEnvelopeForModel(toolName: string, envelope: ToolEnvelope<any>): 
     (g: any) => g && g.severity !== "PASS",
   );
   if (actionableGates.length > 0) {
-    parts.push(`  gates_and_traps=${JSON.stringify(actionableGates)}`);
+    const seen = new Set<string>();
+    const compactGates: string[] = [];
+    for (const g of actionableGates as Array<{
+      id: string;
+      severity: string;
+      message: string;
+      cells?: string[];
+    }>) {
+      const key = `${g.id}|${g.severity}|${g.message}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const cells = Array.isArray(g.cells) && g.cells.length > 0
+        ? ` cells=[${g.cells.slice(0, 8).join(",")}${g.cells.length > 8 ? `,+${g.cells.length - 8}` : ""}]`
+        : "";
+      compactGates.push(`${g.id}(${g.severity}): ${g.message}${cells}`);
+    }
+    parts.push(`  gates_and_traps:\n    - ${compactGates.join("\n    - ")}`);
   }
   if ((envelope.next_actions?.length ?? 0) > 0) {
     parts.push(`  next_actions=${JSON.stringify(envelope.next_actions)}`);

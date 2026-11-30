@@ -240,6 +240,7 @@ class SheetMap(StrictModel):
     uncached_formulas: int
     comments: int
     regions: list[TableRegion] = Field(default_factory=list)
+    context_notes: list[str] = Field(default_factory=list)
 
 
 class InspectWorkbookData(StrictModel):

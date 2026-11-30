@@ -35,6 +35,7 @@ export interface EvalRunnerOptions {
   mimotableManifestPath?: string;
   limit?: number;
   maxTurns?: number;
+  concurrency?: number;
   model?: Model<Api>;
   streamFn?: StreamFn;
   streamFnFactory?: EvalStreamFnFactory;
@@ -136,10 +137,24 @@ export async function runEvaluation(options: EvalRunnerOptions): Promise<EvalRun
     throw new Error("runEvaluation requires streamFn or streamFnFactory when dryRun is false");
   }
 
+  const concurrency = Math.max(1, Math.floor(options.concurrency ?? 1));
+
   for (const { key, tasks } of tracksToRun) {
-    const trackResults: ArmTaskResult[] = [];
+    const jobs: Array<{ task: EvalTask; arm: ArmId; index: number }> = [];
     for (const task of tasks) {
       for (const arm of armsRun) {
+        jobs.push({ task, arm, index: jobs.length });
+      }
+    }
+    const trackResults: ArmTaskResult[] = new Array(jobs.length);
+    let nextJob = 0;
+    const workerCount = Math.min(concurrency, jobs.length);
+
+    const runWorker = async () => {
+      while (nextJob < jobs.length) {
+        const current = jobs[nextJob];
+        nextJob += 1;
+        const { task, arm, index } = current;
         const streamFn = options.streamFnFactory
           ? options.streamFnFactory(task, arm)
           : options.streamFn!;
@@ -161,9 +176,11 @@ export async function runEvaluation(options: EvalRunnerOptions): Promise<EvalRun
             `Read-only parity violation: workbook copy modified during ${task.task_id} (${arm})`,
           );
         }
-        trackResults.push(res);
+        trackResults[index] = res;
       }
-    }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     report.tracks[key] = aggregateTrackScores(key, tasks, trackResults, armsRun);
   }
 

@@ -19,6 +19,7 @@ export interface EvalCliOptions {
   provider?: string;
   model?: string;
   maxTurns: number;
+  concurrency: number;
 }
 
 export type ParseEvalCliResult =
@@ -49,6 +50,7 @@ export function formatEvalCliHelp(): string {
     "  -p, --provider <id>       LLM provider id",
     "  -m, --model <id>          Model id or provider/model",
     "      --max-turns <n>       Max turns per task (default: 15)",
+    "      --concurrency <n>     Max concurrent task-arm runs (default: 1)",
     "  -h, --help                Show this help message",
   ].join("\n");
 }
@@ -71,6 +73,7 @@ export function parseEvalCliArgs(argv: string[]): ParseEvalCliResult {
   let provider: string | undefined;
   let model: string | undefined;
   let maxTurns = EVAL_MAX_TURNS;
+  let concurrency = 1;
 
   const validArms = new Set<string>(ALL_ARMS);
 
@@ -139,6 +142,15 @@ export function parseEvalCliArgs(argv: string[]): ParseEvalCliResult {
       maxTurns = n;
       continue;
     }
+    if (arg === "--concurrency") {
+      const n = Number(readNext(argv, i, arg));
+      i += 1;
+      if (!Number.isInteger(n) || n < 1) {
+        throw new EvalCliUsageError("Invalid --concurrency (expected positive integer)");
+      }
+      concurrency = n;
+      continue;
+    }
     throw new EvalCliUsageError(`Unknown argument: ${arg}`);
   }
 
@@ -154,6 +166,7 @@ export function parseEvalCliArgs(argv: string[]): ParseEvalCliResult {
       provider,
       model,
       maxTurns,
+      concurrency,
     },
   };
 }
@@ -214,6 +227,7 @@ export async function runEvalCli(
       mimotableSmoke: opts.mimotableSmoke,
       limit: opts.limit,
       maxTurns: opts.maxTurns,
+      concurrency: opts.concurrency,
       model,
       streamFn,
       streamFnFactory: deps.streamFnFactory,

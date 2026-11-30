@@ -659,3 +659,29 @@ def test_html_report_hook_returns_not_implemented_until_registered(tmp_path: Pat
                 deliv_mod._EXPORTERS.pop("html_report", None)
             else:
                 deliv_mod.register_deliverable_exporter("html_report", prev)
+
+
+def test_annotated_copy_succeeds_on_readonly_source_workbook(tmp_path: Path):
+    import shutil
+
+    src = Path(__file__).resolve().parents[2] / "eval" / "synthetic" / "workbooks" / "01_finance_pnl_q3.xlsx"
+    ro_copy = tmp_path / "readonly_pnl.xlsx"
+    shutil.copyfile(src, ro_copy)
+    ro_copy.chmod(0o444)
+    try:
+        with SessionContext(tmp_path / "s_ro", ro_copy) as ctx:
+            res = _call(
+                ctx,
+                "export_deliverable",
+                {
+                    "format": "annotated_copy",
+                    "output_name": "ro_annotated.xlsx",
+                    "annotations": [{"sheet": "利润表", "cell": "C12", "message": "Mismatch +120", "severity": "error"}],
+                },
+            )
+            assert res["status"] == "ok", res
+            out_path = Path(res["data"]["artifact_path"])
+            assert out_path.exists()
+            assert res["data"]["annotations_applied"] == 1
+    finally:
+        ro_copy.chmod(0o644)

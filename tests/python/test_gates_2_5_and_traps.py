@@ -318,3 +318,21 @@ def test_real_synthetic_gates_2_5_and_traps(tmp_path):
         bad_cols = {c["column"]: c["delta"] for c in blk["data"]["reconciliation_checks"] if not c["ok"]}
         assert bad_cols == {"线上_Q2": 5.0, "合计": 5.0}
         assert {c["name"]: c["is_summary_column"] for c in blk["data"]["columns"]}["合计"] is True
+
+
+def test_inspect_context_notes_and_hidden_row_numeric_impact(tmp_path: Path):
+    with SessionContext(tmp_path / "s1_notes", SYNTH_DIR / "01_finance_pnl_q3.xlsx") as ctx:
+        insp = _call(ctx, "inspect_workbook", {})
+        assert insp["status"] == "ok"
+        by_name = {s["name"]: s for s in insp["data"]["sheets"]}
+        assert any("万元" in line for line in by_name["利润表"]["context_notes"])
+        assert any("手工调整" in line for line in by_name["备注"]["context_notes"])
+
+        norm = _call(ctx, "normalize_region", {"sheet": "利润表", "region_id": "利润表!R1", "table_name": "pnl"})
+        g3 = [g for g in norm["gates_and_traps"] if g["id"] == "G3_HIDDEN_FILTER"][0]
+        assert "visible=20550" in g3["message"]
+        assert "incl_hidden=20810" in g3["message"]
+        assert "hidden_delta=+260" in g3["message"]
+        impacts = {x["column"]: x for x in g3["details"]["hidden_numeric_impact"]}
+        rev = [v for k, v in impacts.items() if "营业收入" in k][0]
+        assert rev["visible_sum"] == 20550.0 and rev["incl_hidden_sum"] == 20810.0 and rev["hidden_delta"] == 260.0

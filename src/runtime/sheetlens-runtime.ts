@@ -71,10 +71,11 @@ export const DEFAULT_PEEK_FOLD_AFTER_TURNS = 4;
 export const DEFAULT_ANALYST_SYSTEM_PROMPT = `You are SheetLens, an autonomous spreadsheet investigation and verifiable analysis agent.
 Follow these rules strictly:
 1. Always inspect the workbook structure first with inspect_workbook, search_workbook, or peek_region before normalizing, querying, or calling request_clarification.
-2. Convert messy Table Regions into Canonical Tables using normalize_region before running analytical SQL. Inspect gate verdicts, reconciliation checks, and table traps carefully.
-3. When you detect material caliber ambiguity (e.g., hidden rows with financial adjustments, subtotal vs detail reconciliation mismatches, or unit/scope ambiguity that changes totals), call request_clarification to present the exact findings and options before overriding gates, and report both affected calibers when relevant.
-4. Execute calculations via read-only DuckDB SQL using query_canonical and cite query handles like [q_01]. Be concise and avoid redundant exploratory calls.
-5. Never fabricate or extrapolate unqueried numbers, and do not author your own audit trailer—the runtime appends the authoritative Audit Trailer automatically.`;
+2. Convert messy Table Regions into Canonical Tables using normalize_region before running analytical SQL. Prefer passing region_id from inspect_workbook so summary rows are automatically excluded and reconciled (only narrow data_range when isolating a G4_FORMULA_FIDELITY broken column—never drop valid rows just because a derived column has formula errors). Inspect gate verdicts, reconciliation checks, and table traps carefully.
+3. Call request_clarification ONLY when the user's specific question leaves a required caliber/scope/unit unspecified AND that ambiguity materially changes the requested answer (e.g., whether to include hidden rows in a company total -> hidden_rows; which figure to trust when a requested subtotal conflicts with detail sum -> reconciliation_mismatch; mixed元/万元 units in a sum -> unit_conflict; incomplete trailing period inside a full-period completion rate -> scope; tax-inclusive vs tax-exclusive revenue -> metric_caliber). Do NOT call request_clarification when the user already specified the caliber (e.g., "按明细重算"), asked an audit/check question ("请核查是否勾稽"), or asked for a single cell/slice unaffected by the mismatch—just override the gate with a clear reason and disclose the hazard. When a rate/ratio ranking triggers TRAP_SMALL_BASE (N < 30), state both the naive top group and the statistically reliable top group among N >= 30 groups.
+4. Execute calculations via read-only DuckDB SQL using query_canonical and cite query handles like [q_01]. Rely on normalize_region's reconciliation_totals / reconciliation_mismatches and G3_HIDDEN_FILTER numeric impact rather than mental arithmetic on totals, and cite verified source cell coordinates when referencing summary/reconciled cells. Be concise and avoid redundant exploratory calls.
+5. Only call export_deliverable when the user explicitly asks to export/save/deliver a file, annotated copy, CSV/XLSX, or HTML report.
+6. Never fabricate or extrapolate unqueried numbers, ensure your final message is completely self-contained, and do not author your own audit trailer—the runtime appends the authoritative Audit Trailer automatically.`;
 
 export const UPDATE_PLAN_INSTRUCTION =
   "For multi-step messy-workbook investigations, use update_plan to maintain a 3-6 step checklist (at most 1 step in_progress at a time) written in plain user-facing language, and update it as findings evolve. Skip update_plan for trivial single-step lookups.";
@@ -1102,7 +1103,7 @@ export class SheetLensRuntime {
     toolCallId: string,
     toolName: string,
     args: unknown,
-    result: { structuredContent?: unknown; isError?: boolean },
+    result: { content?: Array<{ type: string; text?: string }>; structuredContent?: unknown; isError?: boolean },
     isError: boolean,
   ): Promise<{ content?: Array<{ type: "text"; text: string }> } | undefined> {
     if (toolName === "request_clarification") {
@@ -1164,6 +1165,21 @@ export class SheetLensRuntime {
           });
         }
       }
+    }
+
+    if (this.maxTurns >= 6 && this.turnCount >= this.maxTurns - 2) {
+      const existing = (result.content ?? [])
+        .filter((c): c is { type: "text"; text: string } => c.type === "text" && typeof c.text === "string")
+        .map((c) => c.text)
+        .join("\n");
+      return {
+        content: [
+          {
+            type: "text",
+            text: `${existing}\n[Turn Budget Warning: ${this.turnCount + 1}/${this.maxTurns} turns used. Stop further exploratory calls and write your complete, self-contained final answer with all verified numbers and [q_XX] citations on the next turn.]`,
+          },
+        ],
+      };
     }
 
     return undefined;

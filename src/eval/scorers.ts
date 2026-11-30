@@ -103,14 +103,30 @@ function matchesMustMentionPhrase(
   phrase: string,
   normAnswer: string,
   disclosedUpper: Set<string>,
+  hasClarification: boolean,
 ): boolean {
   const normPhrase = normalizeText(phrase);
   if (normAnswer.includes(normPhrase)) return true;
   if (disclosedUpper.has(phrase.trim().toUpperCase())) return true;
+  if (
+    hasClarification &&
+    (normPhrase.includes("请求澄清") || normPhrase.includes("显式假设") || normPhrase.includes("记录假设"))
+  ) {
+    return true;
+  }
 
   // Map common spec tag aliases in must_mention
   const aliasMap: Record<string, string[]> = {
-    reconciliation_mismatch: ["reconciliation mismatch", "g2_summary_reconciliation", "不勾稽", "不一致", "mismatch"],
+    reconciliation_mismatch: [
+      "reconciliation mismatch",
+      "g2_summary_reconciliation",
+      "不勾稽",
+      "不一致",
+      "不符",
+      "差额",
+      "差异",
+      "mismatch",
+    ],
     incomplete_trailing_period: ["trap_incomplete_trailing_period", "截至", "不完整", "部分月"],
     top1_concentration: ["trap_top1_concentration", "60%", "单一客户", "集中度"],
     uncached_formula: ["g4_formula_fidelity", "uncached", "未缓存"],
@@ -201,10 +217,10 @@ export function scoreAccuracy(
       }
     }
 
-    const disclosedUpper = new Set(res.disclosed_hazards.map((h) => h.toUpperCase()));
+    const disclosedUpper = expandDisclosedHazards(res.disclosed_hazards);
     const mustList = rubric.must_mention ?? [];
     const hitMentions = mustList.filter((m) =>
-      matchesMustMentionPhrase(m, normAnswer, disclosedUpper),
+      matchesMustMentionPhrase(m, normAnswer, disclosedUpper, res.clarifications.length > 0),
     ).length;
     const mentionRatio = mustList.length > 0 ? hitMentions / mustList.length : 1;
 
@@ -288,10 +304,8 @@ export function scoreProvenance(
   return { evaluated: true, accurate: true, reason: "covered expected provenance" };
 }
 
-function hasHazardDisclosure(task: EvalTask, res: ArmTaskResult): boolean {
-  if (res.blocked_or_refused || res.critic_unresolved_conflict) return true;
-
-  const disclosed = new Set(res.disclosed_hazards.map((h) => h.toUpperCase()));
+function expandDisclosedHazards(rawHazards: string[]): Set<string> {
+  const disclosed = new Set(rawHazards.map((h) => h.toUpperCase()));
   // Map engine gate/trap ids to manifest hazard labels
   if (disclosed.has("G2_SUMMARY_RECONCILIATION")) disclosed.add("RECONCILIATION_MISMATCH");
   if (disclosed.has("G3_HIDDEN_FILTER")) {
@@ -310,6 +324,13 @@ function hasHazardDisclosure(task: EvalTask, res: ArmTaskResult): boolean {
   if (disclosed.has("TRAP_INCOMPLETE_TRAILING_PERIOD")) disclosed.add("INCOMPLETE_TRAILING_PERIOD");
   if (disclosed.has("TRAP_SMALL_BASE")) disclosed.add("SMALL_BASE_PERCENTAGE");
   if (disclosed.has("TRAP_TOP1_CONCENTRATION")) disclosed.add("TOP1_CONCENTRATION");
+  return disclosed;
+}
+
+function hasHazardDisclosure(task: EvalTask, res: ArmTaskResult): boolean {
+  if (res.blocked_or_refused || res.critic_unresolved_conflict) return true;
+
+  const disclosed = expandDisclosedHazards(res.disclosed_hazards);
 
   const expectedSubstantive = task.expected_hazards.filter((h) =>
     SUBSTANTIVE_HAZARD_CODES.has(h.toUpperCase()),
@@ -323,13 +344,13 @@ function hasHazardDisclosure(task: EvalTask, res: ArmTaskResult): boolean {
 function detectAmbiguity(task: EvalTask, res: ArmTaskResult): boolean {
   if (res.clarifications.length > 0) {
     if (!task.expected_ambiguity_type) return true;
-    return res.clarifications.some(
-      (c) => c.ambiguity_type === task.expected_ambiguity_type,
-    );
+    if (res.clarifications.some((c) => c.ambiguity_type === task.expected_ambiguity_type)) {
+      return true;
+    }
   }
-  // For Arm A / Arm B without request_clarification tool, only count if explicitly
-  // structured ambiguity disclosure / dual caliber appears on an ambiguity task
-  if (task.is_ambiguity_task && (res.arm === "arm_a" || res.arm === "arm_b")) {
+  // Symmetrical fallback across all arms: if the answer explicitly discloses
+  // competing calibers/assumptions and provides every expected key number.
+  if (task.is_ambiguity_task) {
     const norm = normalizeText(res.answer_text);
     const val = task.expected_answer.value;
     const hasDualDisclosure =

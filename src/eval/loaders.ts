@@ -79,18 +79,31 @@ export function loadEvalTasks(options: LoadEvalTasksOptions): {
   mimotable: EvalTask[];
 } {
   const repoRoot = resolveRepoRoot(options.repoRoot);
-  // When limiting a multi-workbook suite, sample round-robin across workbooks so
-  // small runs cover diverse dirty-table failure modes instead of only workbook #1.
+  // When limiting a multi-workbook suite, sample round-robin across workbooks and
+  // stratify difficulty buckets (Ambiguity -> Open-Ended -> Messy -> Clean) so small
+  // runs cover dirty-table traps instead of only warmup `t1` lookups.
   const applyLimit = (tasks: EvalTask[]) => {
     if (!options.limit || options.limit <= 0 || options.limit >= tasks.length) {
       return tasks;
     }
+    const bucketRank = (t: EvalTask): number => {
+      if (t.is_ambiguity_task) return 0;
+      if (t.bucket === "Open-Ended") return 1;
+      if (t.bucket === "Messy") return 2;
+      return 3;
+    };
     const groups = new Map<string, EvalTask[]>();
     for (const task of tasks) {
       const key = task.workbook_rel_path || task.task_id;
       const list = groups.get(key) ?? [];
       list.push(task);
       groups.set(key, list);
+    }
+    for (const list of groups.values()) {
+      list.sort((a, b) => {
+        const diff = bucketRank(a) - bucketRank(b);
+        return diff !== 0 ? diff : a.task_id.localeCompare(b.task_id);
+      });
     }
     const picked: EvalTask[] = [];
     const buckets = [...groups.values()];

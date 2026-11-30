@@ -334,6 +334,8 @@ def evaluate_gate_3(
     hidden_rows_in_region: list[int],
     excluded_hidden_rows: list[int],
     include_hidden_rows: bool,
+    hidden_row_labels: dict[int, str] | None = None,
+    hidden_numeric_impact: list[dict[str, Any]] | None = None,
 ) -> tuple[list[GateTrapItem], list[GateVerdict]]:
     hidden_cols = [col_letter(c) for c in range(c1, c2 + 1) if sheet.is_col_hidden(c)]
     filtered_in_region = sorted(set(hidden_rows_in_region) & sheet.filtered_rows)
@@ -344,7 +346,18 @@ def evaluate_gate_3(
     parts: list[str] = []
     if hidden_rows_in_region:
         action = "included (include_hidden_rows=true)" if include_hidden_rows else f"excluded ({len(excluded_hidden_rows)} row(s))"
-        parts.append(f"{len(hidden_rows_in_region)} hidden row(s) detected ({len(filtered_in_region)} via AutoFilter) and {action}: rows {hidden_rows_in_region}")
+        row_desc = str(hidden_rows_in_region)
+        if hidden_row_labels:
+            lbls = [f"r{r}={hidden_row_labels[r]!r}" for r in hidden_rows_in_region[:4] if r in hidden_row_labels]
+            if lbls:
+                row_desc = f"{hidden_rows_in_region} ({', '.join(lbls)})"
+        parts.append(f"{len(hidden_rows_in_region)} hidden row(s) detected ({len(filtered_in_region)} via AutoFilter) and {action}: rows {row_desc}")
+        if hidden_numeric_impact:
+            imp_strs = [
+                f"{imp['column']} visible={imp['visible_sum']:g} vs incl_hidden={imp['incl_hidden_sum']:g} (hidden_delta={imp['hidden_delta']:+g})"
+                for imp in hidden_numeric_impact[:6]
+            ]
+            parts.append("numeric impact: " + "; ".join(imp_strs))
     if hidden_cols:
         parts.append(f"{len(hidden_cols)} hidden column(s) in range: {', '.join(hidden_cols)}")
 
@@ -363,6 +376,7 @@ def evaluate_gate_3(
             "filtered_rows": filtered_in_region,
             "hidden_cols": hidden_cols,
             "include_hidden_rows": include_hidden_rows,
+            **({"hidden_numeric_impact": hidden_numeric_impact} if hidden_numeric_impact else {}),
         },
         overridable=False,
     )

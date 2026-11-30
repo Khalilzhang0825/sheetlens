@@ -504,6 +504,8 @@ def discover_sheet(sheet: SheetData) -> SheetMap:
                 )
             )
 
+    context_notes = _extract_sheet_context_notes(sheet, regions)
+
     return SheetMap(
         name=sheet.name,
         index=sheet.index,
@@ -519,7 +521,44 @@ def discover_sheet(sheet: SheetData) -> SheetMap:
         uncached_formulas=len(sheet.uncached_formula_cells),
         comments=len(sheet.comments),
         regions=regions,
+        context_notes=context_notes,
     )
+
+
+def _extract_sheet_context_notes(sheet: SheetData, regions: list[TableRegion]) -> list[str]:
+    """Collect compact banner, footnote, and tiny note-sheet text lines (max 6 lines)."""
+    rows_to_read: list[int] = []
+    for reg in regions:
+        rows_to_read.extend(reg.title_rows)
+        rows_to_read.extend(reg.footnote_rows)
+    if sheet.max_row <= 8 and sheet.max_col <= 3:
+        rows_to_read.extend(range(1, sheet.max_row + 1))
+
+    seen: set[str] = set()
+    notes: list[str] = []
+    for r in sorted(set(rows_to_read)):
+        parts: list[str] = []
+        for c in range(1, min(sheet.max_col, 12) + 1):
+            rec = sheet.cell(r, c)
+            if rec is None or rec.value in (None, ""):
+                continue
+            m = sheet.merge_at(r, c)
+            if m is not None and (r != m.min_row or c != m.min_col):
+                continue
+            txt = str(rec.value).strip()
+            if txt:
+                parts.append(txt)
+        if not parts:
+            continue
+        line = f"r{r}: " + " | ".join(parts)
+        if len(line) > 140:
+            line = line[:137] + "..."
+        if line not in seen:
+            seen.add(line)
+            notes.append(line)
+        if len(notes) >= 6:
+            break
+    return notes
 
 
 def find_region_for_cell(regions: list[TableRegion], row: int, col: int) -> str | None:

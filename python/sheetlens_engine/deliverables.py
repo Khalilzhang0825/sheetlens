@@ -881,7 +881,7 @@ def _write_normal_annotated_copy(
     annotations: list[_ResolvedAnnotation],
 ) -> int:
     """Copy source `.xlsx`, highlight & comment anomaly cells without mutating values/formulas, and append clean + audit sheets."""
-    shutil.copy2(src_path, out_path)
+    shutil.copyfile(src_path, out_path)
     op_wb = openpyxl.load_workbook(out_path, data_only=False)
 
     grouped: dict[tuple[str, str], list[_ResolvedAnnotation]] = {}
