@@ -1177,7 +1177,8 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   max-height: calc(100vh - 210px);
 }
 #sheet-table {
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
   border-collapse: collapse;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -1186,23 +1187,43 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--paper);
-  color: var(--muted);
-  font-weight: 550;
+  background: var(--stone);
+  color: var(--ink-secondary);
+  font-weight: 600;
   font-size: 11px;
-  text-align: left;
-  padding: 7px 9px;
+  text-align: center;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--hairline-strong);
+  border-right: 1px solid var(--hairline);
   white-space: nowrap;
+  min-width: 76px;
+}
+#sheet-table th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  min-width: 44px;
+  width: 44px;
 }
 #sheet-table td {
-  padding: 7px 9px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--hairline);
+  border-right: 1px solid var(--hairline);
   color: var(--ink);
   white-space: nowrap;
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+#sheet-table td.num {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+#sheet-table td.err-cell {
+  color: var(--crimson);
+  background: var(--crimson-bg);
+  font-weight: 600;
 }
 #sheet-table td.row-num {
   position: sticky;
@@ -1215,6 +1236,63 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   text-align: right;
   padding-right: 10px;
   width: 44px;
+  min-width: 44px;
+  border-right: 1px solid var(--hairline-strong);
+}
+
+/* 3-Part Plain-Language Risk Cards (风险现象 / 可能后果 / 建议操作) */
+.risk-card {
+  border: 1px solid var(--hairline-strong);
+  border-radius: 11px;
+  background: var(--paper);
+  padding: 12px 13px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.risk-card.warn { border-color: var(--amber-border); background: #FCF8F0; }
+.risk-card.err { border-color: rgba(184, 50, 39, 0.28); background: #FDF4F3; }
+.risk-card.ok { border-color: var(--pine-border); background: #F4FAF7; }
+.risk-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.risk-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.risk-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.risk-badge.warn { background: var(--amber-bg); color: var(--amber); }
+.risk-badge.err { background: var(--crimson-bg); color: var(--crimson); }
+.risk-badge.ok { background: var(--pine-tint); color: var(--pine); }
+.risk-row {
+  font-size: 12.5px;
+  line-height: 1.58;
+  color: var(--ink-secondary);
+}
+.risk-label {
+  font-weight: 600;
+  color: var(--ink);
+  margin-right: 4px;
+}
+.risk-detail {
+  font-size: 11.5px;
+  color: var(--muted);
+  background: rgba(22, 22, 21, 0.035);
+  border-radius: 7px;
+  padding: 6px 8px;
+  font-family: var(--font-mono);
+  word-break: break-word;
 }
 #sheet-table tr.row-participating td { background: var(--row-part-bg); }
 #sheet-table tr.row-spotlight td { background: var(--row-spot-bg); animation: rowFlash 850ms var(--ease-out); }
@@ -2522,14 +2600,29 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     const data = await res.json();
     const thead = document.getElementById("sheet-thead");
     const tbody = document.getElementById("sheet-tbody");
-    const totalCols = Math.min(Math.max(Number(data.total_cols || 0), 1), 40);
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+
+    // ViewportSliceData stores per-cell col indices (1-based) rather than total_cols.
+    let maxCol = 0;
+    rows.forEach((r) => {
+      (r.cells || []).forEach((cell) => {
+        const cIdx = Number(cell.col || 0);
+        if (cIdx > maxCol) maxCol = cIdx;
+      });
+    });
+    if (activeSnapshot && Array.isArray(activeSnapshot.sheetMaps)) {
+      const sm = activeSnapshot.sheetMaps.find((s) => s.name === currentSheet);
+      if (sm && Number(sm.used_cols) > maxCol) {
+        maxCol = Math.min(Number(sm.used_cols), 40);
+      }
+    }
+    const totalCols = Math.min(Math.max(Number(data.total_cols || 0), maxCol, 1), 60);
 
     let hRow = "<tr><th>#</th>";
     for (let c = 1; c <= totalCols; c++) hRow += "<th>" + colLetters(c) + "</th>";
     hRow += "</tr>";
     thead.innerHTML = hRow;
 
-    const rows = Array.isArray(data.rows) ? data.rows : [];
     tbody.innerHTML = rows
       .map((r) => {
         const cls = [];
@@ -2540,7 +2633,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
         else if (highlightedRows.has(r.row)) cls.push("row-participating");
 
         const cellMap = new Map();
-        (r.cells || []).forEach((cell) => cellMap.set(cell.col, cell));
+        (r.cells || []).forEach((cell) => cellMap.set(Number(cell.col), cell));
 
         let tagHtml = "";
         if (r.summary_tag === "group") tagHtml = '<span class="row-tag warn">' + esc(t("groupTag")) + "</span>";
@@ -2550,9 +2643,16 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
         let tr = '<tr class="' + cls.join(" ") + '" data-row="' + r.row + '"><td class="row-num">' + r.row + "</td>";
         for (let c = 1; c <= totalCols; c++) {
           const cell = cellMap.get(c);
-          const val = cell && cell.value !== null && cell.value !== undefined ? String(cell.value) : "";
+          const rawVal = cell && cell.value !== null && cell.value !== undefined ? cell.value : "";
+          const isNum = cell && (cell.data_type === "number" || typeof rawVal === "number");
+          const isErr = cell && cell.data_type === "error";
+          const val = isNum && typeof rawVal === "number"
+            ? (Number.isInteger(rawVal) ? rawVal.toLocaleString("en-US") : Number(rawVal.toFixed(4)).toLocaleString("en-US"))
+            : String(rawVal);
+          const tdCls = isErr ? ' class="err-cell"' : (isNum ? ' class="num"' : "");
           const haz = cell && cell.hazard_tag ? '<span class="row-tag err">' + esc(cell.hazard_tag) + "</span>" : "";
-          tr += "<td>" + esc(val) + (c === 1 ? tagHtml : "") + haz + "</td>";
+          const tip = val ? ' title="' + esc(val) + '"' : "";
+          tr += "<td" + tdCls + tip + ">" + esc(val) + (c === 1 ? tagHtml : "") + haz + "</td>";
         }
         tr += "</tr>";
         return tr;
@@ -2560,7 +2660,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       .join("");
 
     document.getElementById("sheet-range-label").textContent =
-      "R" + data.start_row + "–" + data.end_row + " / " + (data.total_rows || rows.length);
+      "第 " + data.start_row + "–" + data.end_row + " 行 / 共 " + (data.total_rows || rows.length) + " 行 · " + totalCols + " 列";
     document.getElementById("prev-page-btn").disabled = sheetStartRow <= 1;
     document.getElementById("next-page-btn").disabled = !data.has_more;
 
@@ -2568,63 +2668,151 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     if (spotEl) spotEl.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
-  function humanizeGateId(id) {
-    const zh = {
-      G1_STRUCTURE: "表头与数据区域检查",
-      G2_SUMMARY_RECONCILIATION: "小计/合计账实核对",
-      G3_HIDDEN_FILTER: "隐藏行与筛选态检查",
-      G4_FORMULA_FIDELITY: "公式报错与数值完整度",
-      G5_UNIT_SCALE: "单位与量纲一致性",
-    };
-    const en = {
-      G1_STRUCTURE: "Header & Region Structure",
-      G2_SUMMARY_RECONCILIATION: "Subtotal Reconciliation",
-      G3_HIDDEN_FILTER: "Hidden & Filtered Rows",
-      G4_FORMULA_FIDELITY: "Formula Integrity",
-      G5_UNIT_SCALE: "Unit & Scale Consistency",
-    };
-    return (locale === "zh-CN" ? zh[id] : en[id]) || id;
-  }
-
-  function humanizeSeverity(sev) {
-    if (locale === "zh-CN") {
-      if (sev === "HARD_BLOCK") return "已拦截";
-      if (sev === "SOFT_BLOCK") return "需关注";
-      if (sev === "CLARIFY") return "待确认";
-      if (sev === "WARN") return "提醒";
-      return "正常";
-    }
-    return sev;
-  }
-
   function humanizeBasis(basis) {
     if (locale === "zh-CN") {
-      if (basis === "reconciled") return "已与原表合计勾稽一致";
-      if (basis === "no_source_checksum") return "原表无合计行，按明细统计";
+      if (basis === "reconciled") return "已与原表合计核对一致";
+      if (basis === "no_source_checksum") return "原表无合计行，已按明细统计";
       if (basis === "override_accepted") return "已按确认口径统计";
       return basis || "已整理";
     }
     return basis || "verified";
   }
 
+  function formatScalarCell(v) {
+    if (v === null || v === undefined || v === "") return "—";
+    if (typeof v === "number") {
+      return Number.isInteger(v) ? v.toLocaleString("en-US") : Number(v.toFixed(2)).toLocaleString("en-US");
+    }
+    return String(v);
+  }
+
   function renderMiniPreviewTable(cols, rows) {
     if (!Array.isArray(cols) || cols.length === 0 || !Array.isArray(rows) || rows.length === 0) return "";
-    const maxCols = Math.min(cols.length, 6);
-    const maxRows = Math.min(rows.length, 8);
+    // QueryColumnSchema is { name: string, type/duckdb_type: string } (or string fallback)
+    const colNames = cols.map((col, idx) => {
+      if (typeof col === "string") return col;
+      if (col && typeof col === "object") return col.name || col.column_name || ("列" + (idx + 1));
+      return "列" + (idx + 1);
+    });
+    const maxCols = Math.min(colNames.length, 10);
+    const maxRows = Math.min(rows.length, 12);
     let h = '<div class="mini-table-wrap"><table class="mini-table"><thead><tr>';
-    for (let c = 0; c < maxCols; c++) h += "<th>" + esc(cols[c]) + "</th>";
+    for (let c = 0; c < maxCols; c++) h += "<th>" + esc(colNames[c]) + "</th>";
     h += "</tr></thead><tbody>";
     for (let r = 0; r < maxRows; r++) {
       const row = rows[r];
       h += "<tr>";
       for (let c = 0; c < maxCols; c++) {
-        const v = Array.isArray(row) ? row[c] : (row && typeof row === "object" ? row[cols[c]] : "");
-        h += "<td>" + esc(v === null || v === undefined ? "" : v) + "</td>";
+        const key = colNames[c];
+        const raw = Array.isArray(row) ? row[c] : (row && typeof row === "object" ? row[key] : "");
+        const txt = formatScalarCell(raw);
+        const isNum = typeof raw === "number";
+        h += '<td' + (isNum ? ' style="text-align:right;font-family:var(--font-mono);"' : "") + ' title="' + esc(txt) + '">' + esc(txt) + "</td>";
       }
       h += "</tr>";
     }
     h += "</tbody></table></div>";
     return h;
+  }
+
+  function explainRiskInPlainLanguage(item, sheetName) {
+    const id = String(item.id || "");
+    const sev = String(item.severity || "WARN");
+    const msg = String(item.message || "");
+    const sheetTag = sheetName ? "《" + sheetName + "》" : "当前表格";
+    const tone = (sev === "HARD_BLOCK" || sev === "FAIL") ? "err" : (sev === "PASS" ? "ok" : "warn");
+    const badge = sev === "HARD_BLOCK" ? "高风险 · 已拦截"
+      : sev === "SOFT_BLOCK" ? "中风险 · 需关注"
+      : sev === "CLARIFY" ? "待确认口径"
+      : sev === "PASS" ? "核对正常"
+      : "留意提醒";
+
+    if (id.includes("G2_SUMMARY") || id.includes("RECONCILIATION")) {
+      return {
+        tone,
+        badge,
+        title: sheetTag + "小计/合计与明细对不上",
+        what: "原表里的小计或总计数值，和系统把原始明细逐行相加算出来的数字存在差额。",
+        impact: "如果直接照搬原表的小计/合计去报价或汇报，会导致总金额多算、漏算或口径失真。",
+        action: "系统已自动把小计/总计行隔离，按原始明细行重新统计；建议你对照下方具体单元格，确认原表是否有手工调价或漏项。",
+        detail: msg,
+      };
+    }
+    if (id.includes("G3_HIDDEN") || id.includes("HIDDEN")) {
+      return {
+        tone,
+        badge,
+        title: sheetTag + "存在被隐藏的行或筛选数据",
+        what: "表格中发现被隐藏的数据行（可能是历史草稿、废弃项或筛选折叠内容）。",
+        impact: "普通工具或人工拉公式容易把隐藏行误算进总价，或者漏掉本来应该计入的项目。",
+        action: "系统默认已排除隐藏行以避免误算；如果这些隐藏行其实需要计入最终汇总，请在左侧追问告诉我“包含隐藏行重新计算”。",
+        detail: msg,
+      };
+    }
+    if (id.includes("G4_FORMULA") || id.includes("FORMULA")) {
+      return {
+        tone,
+        badge,
+        title: sheetTag + "存在公式报错或未算出结果的单元格",
+        what: "部分单元格包含 Excel 公式错误（如 #REF!、#DIV/0!、#VALUE!）或缺少缓存计算值。",
+        impact: "继续汇总会导致对应金额缺失或整列合计失真，甚至算出错误总价。",
+        action: "建议你在 Excel 中打开原表检查并修复下方报错单元格的公式，保存后再重新上传核验。",
+        detail: msg,
+      };
+    }
+    if (id.includes("G5_UNIT") || id.includes("UNIT")) {
+      return {
+        tone,
+        badge,
+        title: sheetTag + "同一列可能混用了不同单位或量纲",
+        what: "系统在同一数值列里发现单位标识不一致，或数值跨度存在异常数量级差异（如元与万元混用）。",
+        impact: "直接相加会把不同单位的数字硬凑到一起，导致汇总结果差出几倍甚至上万倍。",
+        action: "请检查下方提示的列名与数值，确认是否需要统一换算单位后再汇总。",
+        detail: msg,
+      };
+    }
+    if (id.includes("G1_STRUCTURE") || id.includes("STRUCTURE")) {
+      return {
+        tone,
+        badge,
+        title: sheetTag + "表头层级或区域边界较复杂",
+        what: "工作表包含多层合并表头、注释区或多块独立子表，并非标准一维明细表。",
+        impact: "直接用普通工具导入容易错位列标题或把备注文字当成数据。",
+        action: "系统已自动拆解表头并定位主数据区；如你发现某块子表未被纳入，请在左侧追问指定工作表和行号范围。",
+        detail: msg,
+      };
+    }
+    if (id.includes("GHOST_GROUP")) {
+      return {
+        tone: "warn",
+        badge: "数据口径提醒",
+        title: sheetTag + "同一名称存在隐形空格或写法差异",
+        what: "分类名称中存在多余空格或轻微拼写差异，导致同一个项目被拆成了多行。",
+        impact: "按名称分组汇总时，原本同一项的数量和金额会被分散统计，容易误判排名或漏看真实总额。",
+        action: "建议核对分组名称并在后续导出清洗表时做统一去空格归并。",
+        detail: msg,
+      };
+    }
+    if (id.includes("SKEW") || id.includes("CONCENTRATION") || id.includes("SMALL_BASE")) {
+      return {
+        tone: "warn",
+        badge: "数值分布提醒",
+        title: sheetTag + "存在极端大额项或占比高度集中",
+        what: "个别条目的数值远高于其余项，或单一项占到了整体的绝大部分比例。",
+        impact: "用平均值评估整体水平会被极端项拉偏，少数条目出错就会显著影响最终总额。",
+        action: "建议优先复核金额最大的前几项明细单价和数量是否录入准确。",
+        detail: msg,
+      };
+    }
+    return {
+      tone,
+      badge,
+      title: sheetTag + (id || "数据检查提醒"),
+      what: msg || "检测到需要留意的数据特征。",
+      impact: "可能影响统计口径的一致性或最终汇总结果的准确度。",
+      action: "建议结合左侧分析结论复核相关原始数据行，确认是否符合你的业务口径。",
+      detail: "",
+    };
   }
 
   function renderSqlAndAudit(snap) {
@@ -2645,10 +2833,11 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       for (const qid of qIds) {
         const q = queries[qid];
         out +=
-          '<div class="art-card">' +
+          '<div class="art-card" data-qcard="' + esc(qid) + '">' +
           '<div class="art-card-head">' +
-          '<div><button type="button" class="cite-pill pressable" data-qid="' + esc(qid) + '">' + esc(qid) + "</button> " +
+          '<div style="display:flex;align-items:center;gap:6px;"><button type="button" class="cite-pill pressable" data-qid="' + esc(qid) + '">' + esc(qid) + "</button>" +
           '<span style="font-size:12px;color:var(--muted);">' + esc(fmt("rowsCount", { n: q.total_rows ?? 0 })) + "</span></div>" +
+          '<button type="button" class="action-pill pressable copy-qtable-btn" style="height:24px;font-size:11px;padding:0 8px;">复制此表</button>' +
           "</div>" +
           renderMiniPreviewTable(q.columns, q.preview_rows) +
           '<details class="sql-details"><summary>' + esc(t("viewRawSql")) + "</summary>" +
@@ -2668,38 +2857,97 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       }
       sqlBox.innerHTML = out;
       bindCitationClicks(sqlBox);
+      sqlBox.querySelectorAll(".copy-qtable-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const card = btn.closest("[data-qcard]");
+          const tsv = card ? extractTablesAsTsv(card) : "";
+          if (tsv) copyTextToClipboard(tsv, btn);
+        });
+      });
     }
 
-    // Audit & Deliverables Tab
+    // Tab 3: Plain-Language 3-Part Risk Cards & Quick Exports
     const auditEl = document.getElementById("audit-content");
     const trailer = snap.auditTrailer || {};
     const criticVerdicts = ledger.criticVerdicts || [];
-    let auditHtml = "";
+    const riskCards = [];
+
     if (trailer.unverified_by_sql) {
-      auditHtml += '<div class="art-card" style="color:var(--amber);font-size:12.5px;">' + esc(t("unverifiedSql")) + "</div>";
-    }
-    if (criticVerdicts.length > 0) {
-      criticVerdicts.forEach((cv) => {
-        const col = cv.status === "PASS" ? "var(--pine)" : cv.status === "FAIL" ? "var(--crimson)" : "var(--amber)";
-        const stLabel = cv.status === "PASS" ? t("criticPass") : cv.status === "FAIL" ? t("criticFail") : cv.status;
-        auditHtml +=
-          '<div class="art-card"><div class="art-card-head"><strong style="font-size:13px;">' + esc(t("criticShort")) + " #" + esc(cv.attempt || 1) +
-          '</strong><span style="font-size:12px;font-weight:600;color:' + col + ';">' + esc(stLabel) + "</span></div></div>";
+      riskCards.push({
+        tone: "warn",
+        badge: "提示",
+        title: "本轮回答未直接执行明细表统计",
+        what: "当前回答仅基于表结构预览或文字说明生成，尚未做逐行汇总核对。",
+        impact: "如果回答中涉及汇总金额或计数，可能未经过全量明细复核。",
+        action: "建议你在左侧追问“请按明细行帮我核算具体数字”，系统会自动逐行计算并生成可溯源编号。",
+        detail: "",
       });
     }
+
+    criticVerdicts.forEach((cv) => {
+      const pass = cv.status === "PASS";
+      const findings = Array.isArray(cv.findings) ? cv.findings : [];
+      riskCards.push({
+        tone: pass ? "ok" : (cv.status === "FAIL" ? "err" : "warn"),
+        badge: pass ? "复核通过" : "复核提醒",
+        title: "双重复核检查（第 " + (cv.attempt || 1) + " 轮）",
+        what: pass
+          ? "独立复核助手已重新抽查本次关键数据与结论，未发现口径矛盾或计算错误。"
+          : "独立复核助手发现 " + findings.length + " 项需要留意的计算或表述差异。",
+        impact: pass
+          ? "当前输出的关键汇总数字可信度高，可直接用于内部汇报或进一步导出。"
+          : "未经确认直接引用可能带来数字口径偏差。",
+        action: pass
+          ? "你可以直接复制左侧汇总表格，或在下方一键导出离线报告分享给同事。"
+          : "请重点查看下方复核明细，或在左侧追问让系统按你的口径重新核算。",
+        detail: findings.map((f) => f.detail || f.kind || "").filter(Boolean).join("；"),
+      });
+    });
+
+    const seenKeys = new Set();
     for (const tid of tIds) {
       const tb = tables[tid];
-      (tb.gate_verdicts || []).forEach((g) => {
-        const col = g.severity === "HARD_BLOCK" ? "var(--crimson)" : g.severity === "SOFT_BLOCK" ? "var(--amber)" : "var(--pine)";
-        auditHtml +=
-          '<div class="art-card"><div class="art-card-head"><span style="font-size:12.5px;font-weight:550;">' + esc(humanizeGateId(g.id)) +
-          '</span><span style="font-size:11px;font-weight:600;color:' + col + ';">' + esc(humanizeSeverity(g.severity)) + "</span></div>" +
-          '<div style="font-size:12px;color:var(--ink-secondary);">' + esc(g.message || "") + "</div></div>";
+      const allItems = [].concat(tb.gate_verdicts || [], tb.table_traps || []);
+      allItems.forEach((g) => {
+        if (g.severity === "PASS") return; // Only surface actionable risks/reminders
+        const k = (tb.sheet || tid) + "|" + g.id + "|" + (g.message || "");
+        if (seenKeys.has(k)) return;
+        seenKeys.add(k);
+        riskCards.push(explainRiskInPlainLanguage(g, tb.sheet || tid));
       });
     }
-    auditEl.innerHTML =
-      '<div style="font-size:11.5px;font-weight:600;color:var(--muted);margin-bottom:4px;">' + esc(t("riskChecks")) + "</div>" +
-      (auditHtml || '<div class="empty-hint" style="padding:14px 0;">' + esc(t("noGates")) + "</div>");
+    for (const qid of qIds) {
+      const q = queries[qid];
+      (q.query_traps || []).forEach((tr) => {
+        const k = qid + "|" + tr.id + "|" + (tr.message || "");
+        if (seenKeys.has(k)) return;
+        seenKeys.add(k);
+        riskCards.push(explainRiskInPlainLanguage(tr, "[" + qid + "] 统计结果"));
+      });
+    }
+
+    let auditHtml = '<div style="font-size:12px;font-weight:600;color:var(--ink);margin-bottom:8px;">' + esc(t("riskChecks")) + "</div>";
+    if (riskCards.length === 0) {
+      auditHtml +=
+        '<div class="risk-card ok">' +
+        '<div class="risk-head"><span class="risk-title">未发现明显数据风险</span><span class="risk-badge ok">状态良好</span></div>' +
+        '<div class="risk-row"><span class="risk-label">检查结果：</span>当前已读取的数据区域未检测到公式报错、小计差额或隐藏行冲突，可放心用于汇总与导出。</div>' +
+        "</div>";
+    } else {
+      auditHtml += riskCards
+        .map(
+          (rc) =>
+            '<div class="risk-card ' + esc(rc.tone) + '">' +
+            '<div class="risk-head"><span class="risk-title">' + esc(rc.title) + '</span><span class="risk-badge ' + esc(rc.tone) + '">' + esc(rc.badge) + "</span></div>" +
+            '<div class="risk-row"><span class="risk-label">有什么风险：</span>' + esc(rc.what) + "</div>" +
+            '<div class="risk-row"><span class="risk-label">可能造成什么问题：</span>' + esc(rc.impact) + "</div>" +
+            '<div class="risk-row"><span class="risk-label">建议你做什么：</span>' + esc(rc.action) + "</div>" +
+            (rc.detail ? '<div class="risk-detail">' + esc(rc.detail) + "</div>" : "") +
+            "</div>",
+        )
+        .join("");
+    }
+    auditEl.innerHTML = auditHtml;
 
     const delivEl = document.getElementById("deliverables-content");
     const delivs = snap.deliverables || [];
@@ -2711,12 +2959,12 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
 
     if (delivs.length === 0) {
       delivEl.innerHTML =
-        '<div style="font-size:11.5px;font-weight:600;color:var(--muted);margin-bottom:4px;">' + esc(t("exportedFiles")) + "</div>" +
-        '<div style="font-size:12.5px;color:var(--muted);padding:8px 0;">' + esc(t("noDeliverables")) + "</div>" +
+        '<div style="font-size:12px;font-weight:600;color:var(--ink);margin-bottom:4px;">' + esc(t("exportedFiles")) + "</div>" +
+        '<div style="font-size:12.5px;color:var(--muted);padding:6px 0;">' + esc(t("noDeliverables")) + "</div>" +
         quickExportBar;
     } else {
       delivEl.innerHTML =
-        '<div style="font-size:11.5px;font-weight:600;color:var(--muted);margin-bottom:8px;">' + esc(t("exportedFiles")) + "</div>" +
+        '<div style="font-size:12px;font-weight:600;color:var(--ink);margin-bottom:8px;">' + esc(t("exportedFiles")) + "</div>" +
         delivs
           .map((d) => {
             const isHtml = d.format === "html_report" || String(d.filename || "").endsWith(".html");
