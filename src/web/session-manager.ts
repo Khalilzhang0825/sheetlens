@@ -322,8 +322,9 @@ export class WebSessionManager {
       for (const sub of [...subscribers]) {
         try {
           sub(evt);
-        } catch {
-          // ignore closed listener
+        } catch (err) {
+          subscribers.delete(sub);
+          console.warn("[SheetLens] Removed broken SSE subscriber:", err instanceof Error ? err.message : String(err));
         }
       }
       return evt;
@@ -501,8 +502,8 @@ export class WebSessionManager {
           const rawHtml = fs.readFileSync(d.artifact_path, "utf8");
           const enriched = injectTraceReplayIntoHtml(rawHtml, session.traceEvents);
           fs.writeFileSync(d.artifact_path, enriched, "utf8");
-        } catch {
-          // ignore non-fatal trace enrichment error
+        } catch (err) {
+          console.warn(`[SheetLens] Trace enrichment skipped for ${d.artifact_path}:`, err instanceof Error ? err.message : String(err));
         }
       }
     }
@@ -681,8 +682,9 @@ export class WebSessionManager {
         sheetMaps = insp.data.sheets;
         sheets = insp.data.sheets.map((s) => s.name);
       }
-    } catch {
+    } catch (err) {
       // Non-fatal if pre-inspection fails; the agent loop will surface any workbook error.
+      console.warn(`[SheetLens] Pre-inspection skipped for session ${sessionId}:`, err instanceof Error ? err.message : String(err));
     }
 
     const session = this.wireSessionRuntime(runtime, clarificationHandler, {
@@ -760,8 +762,9 @@ export class WebSessionManager {
           sheetMaps = insp.data.sheets;
           sheets = insp.data.sheets.map((s) => s.name);
         }
-      } catch {
+      } catch (err) {
         // non-fatal
+        console.warn(`[SheetLens] Attach pre-inspection skipped for session ${sessionId}:`, err instanceof Error ? err.message : String(err));
       }
     }
 
@@ -1058,8 +1061,9 @@ export class WebSessionManager {
 
     try {
       this.sessionStore.saveLedger(session.sessionId, session.runtime.ledger);
-    } catch {
+    } catch (err) {
       // non-fatal
+      console.warn(`[SheetLens] Failed to persist ledger on abort for session ${session.sessionId}:`, err instanceof Error ? err.message : String(err));
     }
 
     if (wasRunning) {
@@ -1286,8 +1290,8 @@ export class WebSessionManager {
       try {
         const bundle = this.sessionStore.loadSession(sessionId);
         if (bundle) sessionDir = bundle.sessionDir;
-      } catch {
-        // invalid sessionId
+      } catch (err) {
+        console.warn(`[SheetLens] Invalid sessionId '${sessionId}' while resolving deliverable:`, err instanceof Error ? err.message : String(err));
       }
     }
     if (!sessionDir) {
@@ -1533,14 +1537,18 @@ export class WebSessionManager {
       s.subscribers.clear();
       if (!s.attachedExternal) {
         s.runtime.abort();
-        await s.runtime.close().catch(() => {});
+        try {
+          await s.runtime.close();
+        } catch (err) {
+          console.warn(`[SheetLens] Error closing runtime for session ${s.sessionId}:`, err instanceof Error ? err.message : String(err));
+        }
       }
     }
     if (this.ownsSessionsDir) {
       try {
         fs.rmSync(this.sessionsDir, { recursive: true, force: true });
-      } catch {
-        // ignore cleanup failure
+      } catch (err) {
+        console.warn(`[SheetLens] Failed to remove temp sessionsDir ${this.sessionsDir}:`, err instanceof Error ? err.message : String(err));
       }
     }
   }
