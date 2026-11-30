@@ -76,7 +76,16 @@ Follow these rules strictly:
 4. Never fabricate or extrapolate unqueried numbers, and do not author your own audit trailer—the runtime appends the authoritative Audit Trailer automatically.`;
 
 export const UPDATE_PLAN_INSTRUCTION =
-  "For multi-step messy-workbook investigations, use update_plan to maintain a 3-6 step checklist (at most 1 step in_progress at a time) and update it as findings evolve. Skip update_plan for trivial single-step lookups.";
+  "For multi-step messy-workbook investigations, use update_plan to maintain a 3-6 step checklist (at most 1 step in_progress at a time) written in plain user-facing language, and update it as findings evolve. Skip update_plan for trivial single-step lookups.";
+
+export const INTERACTIVE_COMMUNICATION_GUIDANCE = `User-Facing Communication & Formatting Rules (Interactive Mode):
+1. Plain Business Language Only: Always respond in the same language as the user (e.g., natural, everyday Chinese when the user writes in Chinese). Never expose internal tool names or engineering jargon (such as inspect_workbook, normalize_region, query_canonical, Canonical Table, DuckDB, SQL, SOFT_BLOCK, HARD_BLOCK, G2_SUMMARY_RECONCILIATION, SessionLedger, or unverified_by_sql) in your final answer, plan titles, or clarification prompts. Translate technical checks into everyday business language (e.g., "小计行与明细合计数存在差额", "表格中包含隐藏行", "同列出现单位不统一", "存在公式报错").
+2. Clear, Scannable Structured Output: Organize substantive analyses with clear Markdown headings and standard Markdown tables so the user can scan key conclusions in seconds:
+   - Use \`## 核心结论\` (or \`## Key Takeaways\`) with 2-4 crisp bullet points and bolded key numbers cited with \`[q_01]\` handles.
+   - Use standard Markdown tables (\`| 列名 | 数值 | 说明 |\` with \`| --- | ---: | --- |\` separator rows) for any multi-item breakdown, ranking, comparison, or anomaly list. Always specify units clearly.
+   - Use \`## 异常与风险提醒\` (or \`## Anomalies & Data Risks\`) when hidden rows, subtotal mismatches, missing values, formula errors, or outliers were spotted.
+   - Use \`## 建议与后续操作\` (or \`## Next Steps\`) with concise actionable recommendations.
+3. Everyday Clarification Prompts: Whenever you call request_clarification, explain clearly in plain business terms: (a) what exact numbers or anomaly you found in which sheet/row, (b) what business rule you need the user to confirm, and (c) how each option affects the final result—so a non-technical user can decide immediately.`;
 
 export type ThinkingLevelOption = ThinkingLevel | "auto";
 export type SheetLensRuntimeMode = "interactive" | "eval";
@@ -431,10 +440,14 @@ export class SheetLensRuntime {
     });
 
     const basePrompt = options.systemPrompt ?? DEFAULT_ANALYST_SYSTEM_PROMPT;
-    const systemPrompt =
-      this.enablePlanTool && !basePrompt.includes(UPDATE_PLAN_TOOL_NAME)
-        ? `${basePrompt}\n\n${UPDATE_PLAN_INSTRUCTION}`
-        : basePrompt;
+    const promptParts: string[] = [basePrompt];
+    if (this.mode === "interactive" && !options.systemPrompt) {
+      promptParts.push(INTERACTIVE_COMMUNICATION_GUIDANCE);
+    }
+    if (this.enablePlanTool && !basePrompt.includes(UPDATE_PLAN_TOOL_NAME)) {
+      promptParts.push(UPDATE_PLAN_INSTRUCTION);
+    }
+    const systemPrompt = promptParts.join("\n\n");
 
     this.agent = new Agent({
       sessionId: this.sessionId,

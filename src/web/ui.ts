@@ -123,11 +123,28 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
 .app-shell.artifact-hidden {
   grid-template-columns: 244px 1fr 0px;
 }
+.app-shell.sidebar-hidden {
+  grid-template-columns: 0px minmax(420px, 1fr) minmax(440px, 0.98fr);
+}
+.app-shell.sidebar-hidden.artifact-hidden {
+  grid-template-columns: 0px 1fr 0px;
+}
 .app-shell.welcome-mode {
   grid-template-columns: 244px 1fr 0px;
 }
+.app-shell.welcome-mode.sidebar-hidden {
+  grid-template-columns: 0px 1fr 0px;
+}
+.app-shell.sidebar-hidden .sidebar {
+  opacity: 0;
+  pointer-events: none;
+  padding: 0;
+  border-right: none;
+  overflow: hidden;
+}
 @media (max-width: 1080px) {
   .app-shell { grid-template-columns: 210px 1fr 420px; }
+  .app-shell.sidebar-hidden { grid-template-columns: 0px 1fr 420px; }
 }
 
 /* ============================================================================
@@ -812,18 +829,34 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   line-height: 1.76;
   color: var(--ink);
 }
-.prose h1, .prose h2, .prose h3 {
+.prose h1, .prose h2, .prose h3, .prose h4 {
   font-family: var(--font-serif);
   font-weight: 600;
   letter-spacing: -0.02em;
-  margin: 14px 0 8px 0;
+  margin: 16px 0 8px 0;
   color: var(--ink);
 }
-.prose h2 { font-size: 19px; }
-.prose h3 { font-size: 16px; }
+.prose h1 { font-size: 21px; }
+.prose h2 { font-size: 18px; border-bottom: 1px solid var(--hairline); padding-bottom: 5px; }
+.prose h3 { font-size: 15.5px; }
+.prose h4 { font-size: 14.5px; }
 .prose p { margin: 0 0 10px 0; }
-.prose ul, .prose ol { margin: 6px 0 12px 20px; padding: 0; }
+.prose ul, .prose ol { margin: 6px 0 12px 22px; padding: 0; }
 .prose li { margin-bottom: 5px; }
+.prose blockquote {
+  margin: 10px 0 12px;
+  padding: 9px 14px;
+  border-left: 3px solid var(--pine);
+  background: rgba(31, 107, 82, 0.05);
+  border-radius: 0 9px 9px 0;
+  color: var(--ink-secondary);
+  font-size: 13.5px;
+}
+.prose hr {
+  border: none;
+  border-top: 1px solid var(--hairline-strong);
+  margin: 14px 0;
+}
 .prose code {
   font-family: var(--font-mono);
   font-size: 12.5px;
@@ -841,6 +874,126 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   font-size: 12px;
   line-height: 1.55;
 }
+
+/* Rich Structured GFM Markdown Tables */
+.md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 10px 0 14px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 11px;
+  background: var(--surface);
+}
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.md-table thead th {
+  background: var(--stone);
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 12.5px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--hairline-strong);
+  text-align: left;
+  white-space: nowrap;
+}
+.md-table tbody td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--hairline);
+  color: var(--ink);
+  vertical-align: top;
+}
+.md-table tbody tr:last-child td { border-bottom: none; }
+.md-table tbody tr:nth-child(even) td { background: rgba(249, 248, 244, 0.55); }
+.md-table tbody tr:hover td { background: rgba(31, 107, 82, 0.045); }
+.md-table .num-cell { text-align: right; font-family: var(--font-mono); font-size: 12.5px; }
+
+/* Answer Copy / Download Action Bar */
+.answer-actions {
+  display: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hairline);
+}
+.answer-actions.visible { display: flex; }
+.action-pill {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.action-pill:hover { border-color: var(--pine-border); color: var(--pine); background: var(--pine-tint); }
+.action-pill.copied { border-color: var(--pine); color: var(--pine); background: var(--pine-tint); }
+
+/* Right Artifact Helper & Collapsible SQL */
+.art-helper-tip {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  background: var(--pine-tint);
+  border: 1px solid var(--pine-border);
+  border-radius: 9px;
+  padding: 8px 11px;
+  margin-bottom: 12px;
+}
+.sql-details {
+  margin-top: 8px;
+}
+.sql-details summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--muted);
+  user-select: none;
+}
+.sql-details summary:hover { color: var(--pine); }
+.mini-table-wrap {
+  margin-top: 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  overflow-x: auto;
+  max-height: 210px;
+}
+.mini-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.mini-table th {
+  background: var(--paper);
+  color: var(--muted);
+  font-weight: 550;
+  text-align: left;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--hairline);
+  white-space: nowrap;
+}
+.mini-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--hairline);
+  color: var(--ink);
+  white-space: nowrap;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mini-table tr:last-child td { border-bottom: none; }
 
 .cite-pill {
   display: inline-flex;
@@ -1152,21 +1305,21 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
 
     <button class="new-session-btn pressable" id="new-session-btn" type="button">
       <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-      <span data-i18n="newSession">新建表格调查</span>
+      <span data-i18n="newSession">新建表格分析</span>
     </button>
 
     <div>
-      <div class="side-section-title" data-i18n="recentSessions">历史调查会话</div>
+      <div class="side-section-title" data-i18n="recentSessions">最近分析记录</div>
       <div class="session-list" id="session-list">
-        <div class="empty-hint" style="padding:12px 6px;font-size:12px;" data-i18n="noSessions">暂无历史会话</div>
+        <div class="empty-hint" style="padding:12px 6px;font-size:12px;" data-i18n="noSessions">暂无分析记录</div>
       </div>
     </div>
 
     <div class="sidebar-foot">
-      <div id="session-meta-foot" data-i18n="readyMeta">就绪 · 只读 DuckDB 引擎</div>
-      <button class="side-action-link pressable" id="compact-btn" type="button" disabled>
+      <div id="session-meta-foot" data-i18n="readyMeta">源表格只读保护中</div>
+      <button class="side-action-link pressable" id="compact-btn" type="button" disabled title="对话较长时自动整理记忆，不影响已读取的表格数据">
         <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg>
-        <span data-i18n="compactCtx">压缩上下文 (/compact)</span>
+        <span data-i18n="compactCtx">精简对话记忆</span>
       </button>
     </div>
   </aside>
@@ -1213,25 +1366,28 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     <!-- Active Investigation Stage -->
     <header class="chat-head" id="chat-head" style="display:none;">
       <div class="chat-head-left">
+        <button class="btn-ghost pressable" id="toggle-sidebar-btn" type="button" title="展开/收起左侧历史记录" style="padding:0 6px;">
+          <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
         <span class="status-dot" id="status-dot"></span>
         <span class="chat-title" id="chat-title">SheetLens</span>
         <span class="file-pill" id="chat-file-pill"></span>
       </div>
       <div class="chat-head-right">
-        <button class="btn-ghost pressable" id="header-verify-btn" type="button">
+        <button class="btn-ghost pressable" id="header-verify-btn" type="button" title="开启后由独立复核助手再次核验计算结果">
           <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z"/><path d="M9 12l2 2 4-4"/></svg>
-          <span data-i18n="criticShort">Critic 复核</span>
+          <span data-i18n="criticShort">双重复核</span>
         </button>
-        <button class="btn-ghost pressable" id="toggle-artifact-btn" type="button">
+        <button class="btn-ghost pressable" id="toggle-artifact-btn" type="button" title="展开/收起右侧原表核对与导出面板">
           <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
-          <span data-i18n="evidencePanel">证据面板</span>
+          <span data-i18n="evidencePanel">对照原表</span>
         </button>
       </div>
     </header>
 
     <div class="plan-strip" id="plan-strip">
       <div class="plan-strip-head">
-        <span data-i18n="planTitle">动态调查计划（update_plan）</span>
+        <span data-i18n="planTitle">分析进度</span>
         <span id="plan-explanation"></span>
       </div>
       <div class="plan-steps-row" id="plan-steps-row"></div>
@@ -1279,9 +1435,9 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   <aside class="artifact-pane" id="artifact-pane">
     <header class="art-head">
       <div class="seg-tabs" id="art-tabs">
-        <button class="active" data-tab="sheet" type="button" data-i18n="tabSheet">原始表格</button>
-        <button data-tab="sql" type="button" data-i18n="tabSql">标准表与 SQL</button>
-        <button data-tab="audit" type="button" data-i18n="tabAudit">门禁与交付</button>
+        <button class="active" data-tab="sheet" type="button" data-i18n="tabSheet">原表核对</button>
+        <button data-tab="sql" type="button" data-i18n="tabSql">计算依据</button>
+        <button data-tab="audit" type="button" data-i18n="tabAudit">风险与导出</button>
       </div>
       <span style="font-family:var(--font-mono);font-size:11px;color:var(--muted);" id="art-focus-label"></span>
     </header>
@@ -1289,6 +1445,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     <div class="art-body">
       <!-- Tab 1: Read-Only Spreadsheet Viewport -->
       <div id="tab-sheet">
+        <div class="art-helper-tip" data-i18n="sheetTip">点击左侧回答中的绿色编号（如 [q_01]），这里会自动定位并高亮参与计算的原始行。</div>
         <div class="sheet-toolbar">
           <div style="display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;">
             <select class="sheet-select" id="sheet-select"></select>
@@ -1332,132 +1489,166 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
 (function () {
   const I18N = {
     "zh-CN": {
-      newSession: "新建表格调查",
-      recentSessions: "历史调查会话",
-      noSessions: "暂无历史会话",
-      readyMeta: "就绪 · 只读 DuckDB 引擎",
-      compactCtx: "压缩上下文 (/compact)",
-      eyebrow: "SheetLens Evidence Viewport · 非破坏性脏表取证",
-      welcomeTitle: "把复杂脏表交给我，每一笔数字都可溯源。",
-      welcomeDesc: "自动隔离多级合并表头、小计/总计行与隐藏行，执行 5 项确定性门禁与只读 DuckDB 查询，实时展开深度思维链并生成离线证据报告。",
-      dropTitle: "拖放 .xlsx / .csv 工作簿到此处，或点击选择文件",
-      dropSub: "源工作簿保持严格只读，绝不原地改写任何单元格或公式",
-      questionPlaceholder: "输入你的分析或核查问题，例如：请分析各区域 Q3 利润，核对华南小计是否存在账实不符，并导出离线 HTML 证据报告。",
-      verifyLabel: "开启 Independent Critic 独立复核（--verify）",
-      startInvestigate: "开始取证调查",
-      criticShort: "Critic 复核",
-      evidencePanel: "证据面板",
-      planTitle: "动态调查计划（update_plan）",
-      clarifyHeading: "需要确认业务口径",
+      newSession: "新建表格分析",
+      recentSessions: "最近分析记录",
+      noSessions: "暂无分析记录",
+      readyMeta: "源表格只读保护中",
+      compactCtx: "精简对话记忆",
+      eyebrow: "SheetLens 智能表格分析 · 源表只读安全核对",
+      welcomeTitle: "把复杂表格交给我，每一笔数字都可溯源。",
+      welcomeDesc: "自动识别多层合并表头、小计/合计行与隐藏行，核对账实差异并输出清晰表格报告，每一项统计都能一键定位回原始数据行。",
+      dropTitle: "拖放 .xlsx / .csv 表格文件到此处，或点击选择",
+      dropSub: "原始表格严格只读，绝不改动您的任何原始数据或公式",
+      questionPlaceholder: "输入您想分析或核对的问题，例如：请帮我汇总这份报价表的金额结构、找出潜在异常项，并给出清晰汇总表。",
+      verifyLabel: "开启双重复核（由独立复核助手再次核对关键数字）",
+      startInvestigate: "开始分析表格",
+      criticShort: "双重复核",
+      evidencePanel: "对照原表",
+      planTitle: "分析进度",
+      clarifyHeading: "需要您确认统计口径",
       clarifyNotePh: "补充说明（可选）",
-      clarifySubmit: "确认并继续调查",
-      followupPh: "继续向当前工作簿追问，复用同一 DuckDB 会话与规范表…",
-      composerHint: "按 Enter 发送追问 · 点击 [q_01] 高亮右侧表格溯源",
-      tabSheet: "原始表格",
-      tabSql: "标准表与 SQL",
-      tabAudit: "门禁与交付",
+      clarifySubmit: "确认并继续分析",
+      followupPh: "继续针对这份表格追问（可要求导出 Excel / 离线报告）…",
+      composerHint: "按 Enter 发送追问 · 点击回答中的 [q_01] 可直接高亮右侧原表行",
+      tabSheet: "原表核对",
+      tabSql: "计算依据",
+      tabAudit: "风险与导出",
+      sheetTip: "点击左侧回答中的绿色编号（如 [q_01]），这里会自动定位并高亮参与计算的原始行。",
       prevPage: "上一页",
       nextPage: "下一页",
       legPart: "参与计算行",
-      legGroup: "小计行（已隔离）",
-      legTotal: "总计行（已隔离）",
+      legGroup: "小计行（已自动隔离）",
+      legTotal: "总计行（已自动隔离）",
       legHidden: "隐藏行",
-      emptySql: "执行只读 DuckDB 查询后，这里将展示规范表与 SQL 溯源。",
+      emptySql: "开始统计表格数据后，这里会展示每笔数字对应的明细结果与计算依据。",
       thinkingActive: "正在深度思考…",
-      thinkingDone: "深度思考过程",
+      thinkingDone: "查看思考过程",
       expand: "展开",
       collapse: "收起",
       jumpBottom: "回到底部",
-      stepsRunning: "正在取证",
-      stepsDone: "已完成取证步骤",
-      stepsPaused: "调查暂挂",
+      stepsRunning: "正在分析表格",
+      stepsDone: "已完成表格核对步骤",
+      stepsPaused: "分析暂挂",
       stepProgress: "第 {step}/{max} 步",
-      maxTurnsTitle: "已达到单次最大推理步数上限（{used}/{max} 步），调查已安全暂挂",
-      maxTurnsBody: "此前生成的规范表与只读 SQL 查询均已完整保留在当前 DuckDB 会话中。点击下方按钮可直接续接并输出最终完整结论。",
+      maxTurnsTitle: "已达到单轮最大分析步数（{used}/{max} 步），分析已安全暂挂",
+      maxTurnsBody: "此前整理好的数据与统计结果均已保留。点击下方按钮即可直接续接并输出最终完整结论。",
       continueInvestigate: "继续完成分析",
-      continuePrompt: "请基于当前会话中已完成的规范表与 SQL 查询结果，继续未完成步骤并给出最终完整汇总结论（如已足够请直接汇总，引用 [q_xx]）。",
+      continuePrompt: "请基于前面已经整理和统计好的结果，继续未完成步骤，用通俗易懂的中文和标准 Markdown 表格给出最终完整结论（关键数字标注 [q_xx]）。",
       retryBtn: "重试当前问题",
-      sseDisconnected: "实时事件流连接中断，正在尝试重新连接…",
-      criticPass: "Independent Critic 复核通过 (PASS)",
-      criticFail: "Independent Critic 复核发现问题 (FAIL)",
-      selectFileErr: "请先选择一个 .xlsx 或 .csv 工作簿文件。",
-      enterQErr: "请输入你想调查或分析的问题。",
-      uploading: "正在启动会话…",
-      runningTurn: "正在取证分析… 点击红色按钮可随时中止",
-      aborted: "已中止当前推理，已完成结果已保留。",
-      compactedMsg: "上下文已压缩并机械重注 SessionLedger 锚点",
-      previewHtml: "预览报告",
+      sseDisconnected: "实时连接已断开，正在尝试重新连接…",
+      criticPass: "双重复核通过",
+      criticFail: "双重复核发现需关注问题",
+      selectFileErr: "请先选择一个 .xlsx 或 .csv 表格文件。",
+      enterQErr: "请输入您想分析或核查的问题。",
+      uploading: "正在读取表格…",
+      runningTurn: "正在分析中… 点击红色按钮可随时停止",
+      aborted: "已停止当前分析，已完成的数据结果已保留。",
+      compactedMsg: "已精简对话记忆，已读取的表格数据与统计结果保持完整",
+      previewHtml: "在线预览",
       download: "下载",
-      noDeliverables: "本次会话尚未导出交付物（可在追问中要求导出离线 HTML 报告或标注副本）。",
-      noGates: "暂无门禁或质控记录。",
+      noDeliverables: "暂未导出独立文件。您可点击下方按钮快速生成清洗表或离线报告。",
+      noGates: "暂未发现数据风险或异常提醒。",
       groupTag: "小计",
       totalTag: "合计",
       hiddenTag: "隐藏",
-      unverifiedSql: "本次回答未执行 SQL（unverified_by_sql: true）",
+      unverifiedSql: "提示：本轮回答未执行明细表统计核对",
+      copyAnswer: "复制全文",
+      copied: "已复制",
+      copyTables: "复制表格 (贴入 Excel)",
+      downloadMd: "下载报告 (.md)",
+      exportHtmlQuick: "生成离线 HTML 报告",
+      exportXlsxQuick: "导出清洗后 Excel",
+      exportHtmlPrompt: "请把本次分析的核心结论、汇总表和图表导出为一份美观的离线 HTML 报告（export_deliverable format='html_report'）。",
+      exportXlsxPrompt: "请把清洗整理后的标准数据表导出为干净的 Excel 文件（export_deliverable format='clean_xlsx'）。",
+      viewRawSql: "查看底层计算公式 (SQL)",
+      rowsCount: "共 {n} 行结果",
+      recognizedTables: "已识别数据区域",
+      riskChecks: "数据质量与风险检查",
+      exportedFiles: "已生成的导出文件",
+      statusDone: "已完成",
+      statusRunning: "分析中",
+      statusPaused: "可继续",
     },
     "en-US": {
-      newSession: "New Investigation",
-      recentSessions: "Recent Sessions",
+      newSession: "New Analysis",
+      recentSessions: "Recent Analyses",
       noSessions: "No saved sessions yet",
-      readyMeta: "Ready · Read-only DuckDB Engine",
-      compactCtx: "Compact Context (/compact)",
-      eyebrow: "SheetLens Evidence Viewport · Non-Destructive Audit",
+      readyMeta: "Source workbook protected (read-only)",
+      compactCtx: "Trim Chat Memory",
+      eyebrow: "SheetLens Evidence Viewport · Non-Destructive Analysis",
       welcomeTitle: "Hand me any messy workbook — every figure stays traceable.",
-      welcomeDesc: "Isolates multi-level headers, subtotals, and hidden rows with 5 deterministic Verification Gates, read-only DuckDB SQL, live reasoning streams, and offline HTML Evidence Reports.",
+      welcomeDesc: "Automatically handles multi-level headers, subtotals, and hidden rows, presenting clean structured tables where every figure traces back to its exact source rows.",
       dropTitle: "Drop .xlsx / .csv workbook here, or click to choose",
-      dropSub: "Source workbooks stay strictly read-only — original cells & formulas are never mutated",
-      questionPlaceholder: "Ask an investigative question, e.g. Analyze Q3 regional profit, audit South China subtotals, and export an offline HTML Evidence Report.",
-      verifyLabel: "Enable Independent Critic verification (--verify)",
-      startInvestigate: "Start Investigation",
-      criticShort: "Critic",
-      evidencePanel: "Evidence",
-      planTitle: "Dynamic Investigation Plan (update_plan)",
-      clarifyHeading: "Clarification Required",
+      dropSub: "Source workbooks stay strictly read-only — original cells & formulas are never modified",
+      questionPlaceholder: "Ask an analytical question, e.g. Summarize this quote sheet by category, flag anomalies, and provide a clean breakdown table.",
+      verifyLabel: "Enable double-check verification (Independent Critic)",
+      startInvestigate: "Start Analysis",
+      criticShort: "Double-Check",
+      evidencePanel: "Source Sheet",
+      planTitle: "Progress",
+      clarifyHeading: "Please Confirm Calculation Rule",
       clarifyNotePh: "Optional note",
       clarifySubmit: "Confirm & Continue",
-      followupPh: "Ask a follow-up on this workbook (reuses DuckDB tables & ledger)…",
-      composerHint: "Press Enter to follow up · Click [q_01] badges to highlight source rows",
+      followupPh: "Ask a follow-up question (or request Excel / HTML export)…",
+      composerHint: "Press Enter to send · Click [q_01] badges to highlight source rows",
       tabSheet: "Source Sheet",
-      tabSql: "Tables & SQL",
-      tabAudit: "Gates & Export",
+      tabSql: "Calculations",
+      tabAudit: "Risks & Export",
+      sheetTip: "Click any green badge like [q_01] in the answer to jump straight to its exact source rows here.",
       prevPage: "Prev",
       nextPage: "Next",
       legPart: "Participating",
-      legGroup: "Group Subtotal",
-      legTotal: "Grand Total",
+      legGroup: "Subtotal (isolated)",
+      legTotal: "Total (isolated)",
       legHidden: "Hidden Row",
-      emptySql: "Canonical tables and read-only DuckDB queries will appear here.",
+      emptySql: "Verified calculation previews and underlying formulas will appear here.",
       thinkingActive: "Thinking…",
-      thinkingDone: "Reasoning trace",
+      thinkingDone: "View reasoning",
       expand: "Expand",
       collapse: "Collapse",
       jumpBottom: "Jump to latest",
-      stepsRunning: "Investigating",
-      stepsDone: "Investigation steps completed",
-      stepsPaused: "Investigation paused",
+      stepsRunning: "Analyzing",
+      stepsDone: "Verification steps completed",
+      stepsPaused: "Analysis paused",
       stepProgress: "Step {step}/{max}",
-      maxTurnsTitle: "Reached per-turn reasoning step limit ({used}/{max} steps) — paused safely",
-      maxTurnsBody: "All normalized tables and DuckDB query results remain intact in this session. Click below to continue and synthesize the final answer.",
-      continueInvestigate: "Continue & Synthesize",
-      continuePrompt: "Continue from the existing Canonical Tables and SQL query results in this session, finish any remaining checks, and provide the complete final summary citing [q_xx].",
+      maxTurnsTitle: "Reached per-turn step limit ({used}/{max}) — paused safely",
+      maxTurnsBody: "All parsed tables and query results remain saved in this session. Click below to continue and produce the final report.",
+      continueInvestigate: "Continue & Finish",
+      continuePrompt: "Continue from the existing verified calculations in this session and present the complete final answer in plain language with clean Markdown tables citing [q_xx].",
       retryBtn: "Retry Question",
-      sseDisconnected: "Live event stream disconnected; attempting to reconnect…",
-      criticPass: "Independent Critic verified (PASS)",
-      criticFail: "Independent Critic flagged issues (FAIL)",
+      sseDisconnected: "Live connection dropped; attempting to reconnect…",
+      criticPass: "Double-check passed",
+      criticFail: "Double-check flagged items to review",
       selectFileErr: "Please select an .xlsx or .csv workbook first.",
-      enterQErr: "Please enter an investigation question.",
-      uploading: "Starting session…",
-      runningTurn: "Investigating… click Stop to cancel safely",
-      aborted: "Turn aborted cleanly; completed ledger state preserved.",
-      compactedMsg: "Context compacted with deterministic SessionLedger anchor",
+      enterQErr: "Please enter a question to analyze.",
+      uploading: "Reading workbook…",
+      runningTurn: "Analyzing… click Stop anytime",
+      aborted: "Analysis stopped; completed results were preserved.",
+      compactedMsg: "Chat memory trimmed while keeping all parsed tables and results intact",
       previewHtml: "Preview",
       download: "Download",
-      noDeliverables: "No deliverables exported yet. Ask a follow-up to export an HTML report or Annotated Copy.",
-      noGates: "No gate or critic records yet.",
+      noDeliverables: "No files exported yet. Use the quick buttons below to export an HTML report or clean Excel.",
+      noGates: "No data anomalies or risk alerts detected.",
       groupTag: "Subtotal",
       totalTag: "Total",
       hiddenTag: "Hidden",
-      unverifiedSql: "Answered without SQL (unverified_by_sql: true)",
+      unverifiedSql: "Note: This reply did not run a table verification query.",
+      copyAnswer: "Copy Answer",
+      copied: "Copied",
+      copyTables: "Copy Table (Excel)",
+      downloadMd: "Download (.md)",
+      exportHtmlQuick: "Export HTML Report",
+      exportXlsxQuick: "Export Clean Excel",
+      exportHtmlPrompt: "Please export the key findings, summary tables, and charts as an offline HTML report (export_deliverable format='html_report').",
+      exportXlsxPrompt: "Please export the cleaned canonical tables as a clean Excel workbook (export_deliverable format='clean_xlsx').",
+      viewRawSql: "View underlying formula (SQL)",
+      rowsCount: "{n} rows",
+      recognizedTables: "Parsed Data Regions",
+      riskChecks: "Data Quality & Risk Checks",
+      exportedFiles: "Exported Files",
+      statusDone: "Done",
+      statusRunning: "Running",
+      statusPaused: "Paused",
     }
   };
 
@@ -1498,50 +1689,173 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     return out;
   }
 
+  function splitMdRow(line) {
+    let trimmed = line.trim();
+    if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+    if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
+    const cells = [];
+    let buf = "";
+    for (let i = 0; i < trimmed.length; i++) {
+      if (trimmed[i] === "\\\\" && trimmed[i + 1] === "|") {
+        buf += "|";
+        i++;
+      } else if (trimmed[i] === "|") {
+        cells.push(buf.trim());
+        buf = "";
+      } else {
+        buf += trimmed[i];
+      }
+    }
+    cells.push(buf.trim());
+    return cells;
+  }
+
+  function isMdTableSep(line) {
+    const tLine = line.trim();
+    if (!tLine.includes("|") && !tLine.includes("-")) return false;
+    const cells = splitMdRow(tLine);
+    return cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+  }
+
+  function parseMdAlignments(sepLine) {
+    return splitMdRow(sepLine).map((c) => {
+      if (c.startsWith(":") && c.endsWith(":")) return "center";
+      if (c.endsWith(":")) return "right";
+      return "left";
+    });
+  }
+
+  function looksNumericCell(text) {
+    const clean = text.replace(/<[^>]+>/g, "").replace(/\\[(q_\\d+)\\]/g, "").trim();
+    if (!clean || clean === "-" || clean === "—" || clean === "N/A") return false;
+    return /^[+-]?(?:¥|\\$|€|£)?\\d[\\d,]*(?:\\.\\d+)?(?:%|万|亿|元|台|套|米|根|件|个|项|行)?$/.test(clean);
+  }
+
   function renderMarkdownWithCitations(raw) {
-    const safe = esc(raw || "");
+    const safe = esc(String(raw || "").replace(/\\r\\n/g, "\\n"));
     const lines = safe.split("\\n");
     let html = "";
-    let inList = false;
+    let listTag = null; // "ul" | "ol" | null
     let inCode = false;
     let codeBuf = [];
+    let quoteBuf = [];
+
+    function closeList() {
+      if (listTag) {
+        html += "</" + listTag + ">";
+        listTag = null;
+      }
+    }
+    function flushQuote() {
+      if (quoteBuf.length > 0) {
+        html += "<blockquote>" + quoteBuf.map((l) => inlineFmt(l)).join("<br/>") + "</blockquote>";
+        quoteBuf = [];
+      }
+    }
 
     function inlineFmt(s) {
       return s
-        .replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>")
         .replace(/\`([^\`]+)\`/g, "<code>$1</code>")
+        .replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>")
+        .replace(/(^|[^*])\\*([^*\\n]+)\\*(?!\\*)/g, "$1<em>$2</em>")
         .replace(/\\[(q_\\d+)\\]/g, (_, qid) => '<button type="button" class="cite-pill pressable" data-qid="' + qid + '">' + qid + "</button>");
     }
 
-    for (const line of lines) {
-      if (line.trim().startsWith("\`\`\`")) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      if (trimmed.startsWith("\`\`\`")) {
+        flushQuote();
+        closeList();
         if (!inCode) {
-          if (inList) { html += "</ul>"; inList = false; }
-          inCode = true; codeBuf = [];
+          inCode = true;
+          codeBuf = [];
         } else {
           html += "<pre>" + codeBuf.join("\\n") + "</pre>";
           inCode = false;
         }
         continue;
       }
-      if (inCode) { codeBuf.push(line); continue; }
-      if (/^###\\s+/.test(line)) {
-        if (inList) { html += "</ul>"; inList = false; }
-        html += "<h3>" + inlineFmt(line.replace(/^###\\s+/, "")) + "</h3>";
-      } else if (/^##\\s+/.test(line)) {
-        if (inList) { html += "</ul>"; inList = false; }
-        html += "<h2>" + inlineFmt(line.replace(/^##\\s+/, "")) + "</h2>";
-      } else if (/^[-*]\\s+/.test(line)) {
-        if (!inList) { html += "<ul>"; inList = true; }
-        html += "<li>" + inlineFmt(line.replace(/^[-*]\\s+/, "")) + "</li>";
-      } else if (line.trim() === "") {
-        if (inList) { html += "</ul>"; inList = false; }
+      if (inCode) {
+        codeBuf.push(line);
+        continue;
+      }
+
+      /* GFM Markdown Table detection */
+      if (trimmed.includes("|") && i + 1 < lines.length && isMdTableSep(lines[i + 1])) {
+        flushQuote();
+        closeList();
+        const headers = splitMdRow(line);
+        const aligns = parseMdAlignments(lines[i + 1]);
+        i += 2;
+        const bodyRows = [];
+        while (i < lines.length && lines[i].trim() !== "" && lines[i].includes("|")) {
+          if (isMdTableSep(lines[i])) { i++; continue; }
+          bodyRows.push(splitMdRow(lines[i]));
+          i++;
+        }
+        i -= 1;
+
+        let tbl = '<div class="md-table-wrap"><table class="md-table"><thead><tr>';
+        for (let c = 0; c < headers.length; c++) {
+          const al = aligns[c] || "left";
+          tbl += '<th style="text-align:' + al + ';">' + inlineFmt(headers[c]) + "</th>";
+        }
+        tbl += "</tr></thead><tbody>";
+        for (const r of bodyRows) {
+          tbl += "<tr>";
+          for (let c = 0; c < headers.length; c++) {
+            const rawCell = r[c] ?? "";
+            const al = aligns[c] && aligns[c] !== "left" ? aligns[c] : (looksNumericCell(rawCell) ? "right" : "left");
+            const cls = al === "right" ? ' class="num-cell"' : "";
+            tbl += "<td" + cls + ' style="text-align:' + al + ';">' + inlineFmt(rawCell) + "</td>";
+          }
+          tbl += "</tr>";
+        }
+        tbl += "</tbody></table></div>";
+        html += tbl;
+        continue;
+      }
+
+      /* Blockquote */
+      if (/^&gt;\\s?/.test(trimmed)) {
+        closeList();
+        quoteBuf.push(trimmed.replace(/^&gt;\\s?/, ""));
+        continue;
+      }
+      flushQuote();
+
+      if (/^---+$|^\\*\\*\\*+$/.test(trimmed)) {
+        closeList();
+        html += "<hr/>";
+      } else if (/^####\\s+/.test(trimmed)) {
+        closeList();
+        html += "<h4>" + inlineFmt(trimmed.replace(/^####\\s+/, "")) + "</h4>";
+      } else if (/^###\\s+/.test(trimmed)) {
+        closeList();
+        html += "<h3>" + inlineFmt(trimmed.replace(/^###\\s+/, "")) + "</h3>";
+      } else if (/^##\\s+/.test(trimmed)) {
+        closeList();
+        html += "<h2>" + inlineFmt(trimmed.replace(/^##\\s+/, "")) + "</h2>";
+      } else if (/^#\\s+/.test(trimmed)) {
+        closeList();
+        html += "<h1>" + inlineFmt(trimmed.replace(/^#\\s+/, "")) + "</h1>";
+      } else if (/^[-*•]\\s+/.test(trimmed)) {
+        if (listTag !== "ul") { closeList(); html += "<ul>"; listTag = "ul"; }
+        html += "<li>" + inlineFmt(trimmed.replace(/^[-*•]\\s+/, "")) + "</li>";
+      } else if (/^\\d+[\\.\\)]\\s+/.test(trimmed)) {
+        if (listTag !== "ol") { closeList(); html += "<ol>"; listTag = "ol"; }
+        html += "<li>" + inlineFmt(trimmed.replace(/^\\d+[\\.\\)]\\s+/, "")) + "</li>";
+      } else if (trimmed === "") {
+        closeList();
       } else {
-        if (inList) { html += "</ul>"; inList = false; }
+        closeList();
         html += "<p>" + inlineFmt(line) + "</p>";
       }
     }
-    if (inList) html += "</ul>";
+    flushQuote();
+    closeList();
     if (inCode) html += "<pre>" + codeBuf.join("\\n") + "</pre>";
     return html;
   }
@@ -1757,12 +2071,16 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     const answerEl = document.createElement("article");
     answerEl.className = "prose";
 
+    const actionsBar = document.createElement("div");
+    actionsBar.className = "answer-actions";
+
     const bannerWrap = document.createElement("div");
     bannerWrap.style.cssText = "display:flex;flex-direction:column;gap:8px;";
 
     group.appendChild(thoughtWrap);
     group.appendChild(stepsWrap);
     group.appendChild(answerEl);
+    group.appendChild(actionsBar);
     group.appendChild(bannerWrap);
     chatStream.appendChild(group);
 
@@ -1790,6 +2108,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       stepCount: 0,
       lastToolTitle: "",
       answerEl,
+      actionsBar,
       rawAnswerText: "",
       bannerWrap,
       completedBannerShown: false,
@@ -1871,6 +2190,23 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     turn.answerEl.innerHTML = "";
   }
 
+  function friendlyToolTitle(toolName, fallbackTitle) {
+    if (locale === "zh-CN") {
+      const zh = {
+        inspect_workbook: "查看工作簿结构",
+        search_workbook: "查找表格内容",
+        peek_region: "查看单元格明细",
+        normalize_region: "整理并校验数据表",
+        query_canonical: "统计核对数据",
+        export_deliverable: "生成导出文件",
+        request_clarification: "向您确认统计口径",
+        update_plan: "更新分析步骤",
+      };
+      if (zh[toolName]) return zh[toolName];
+    }
+    return fallbackTitle || toolName || "tool";
+  }
+
   function renderToolStepStart(d) {
     const turn = ensureTurnGroup();
     turn.stepsWrap.style.display = "flex";
@@ -1881,8 +2217,9 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
 
     const id = d.toolCallId || ("tc_" + Math.random().toString(36).slice(2));
     const semantic = d.semantic || {};
-    const title = semantic.title || d.toolName || "tool";
-    const subtitle = semantic.subtitle || "";
+    const title = friendlyToolTitle(d.toolName, semantic.title);
+    const rawSub = semantic.subtitle || "";
+    const subtitle = d.toolName === "query_canonical" ? "" : rawSub;
 
     turn.stepCount += 1;
     turn.lastToolTitle = title;
@@ -1927,7 +2264,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     if (status === "hard_blocked" || status === "error" || d.isError) dot.classList.add("err");
     else if (status === "soft_blocked" || status === "clarification_required") dot.classList.add("warn");
 
-    if (semantic.title) titleEl.textContent = semantic.title;
+    if (semantic.title || d.toolName) titleEl.textContent = friendlyToolTitle(d.toolName, semantic.title);
     const ms = typeof d.durationMs === "number" ? d.durationMs + " ms" : "";
     const badge = semantic.summaryBadge ? semantic.summaryBadge + (ms ? " · " + ms : "") : ms;
     metaEl.textContent = badge || status;
@@ -2001,6 +2338,116 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     scrollToBottomIfPinned(false);
   }
 
+  async function copyTextToClipboard(text, btnEl) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.cssText = "position:fixed;opacity:0;";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      if (btnEl) {
+        const orig = btnEl.innerHTML;
+        btnEl.classList.add("copied");
+        btnEl.textContent = t("copied");
+        setTimeout(() => {
+          btnEl.classList.remove("copied");
+          btnEl.innerHTML = orig;
+        }, 1600);
+      }
+    } catch (err) {
+      console.warn("Clipboard copy failed:", err);
+    }
+  }
+
+  function extractTablesAsTsv(container) {
+    const tables = container.querySelectorAll("table");
+    if (!tables.length) return "";
+    const blocks = [];
+    tables.forEach((tbl) => {
+      const rows = [];
+      tbl.querySelectorAll("tr").forEach((tr) => {
+        const cells = [];
+        tr.querySelectorAll("th, td").forEach((cell) => {
+          cells.push(String(cell.textContent || "").replace(/\\s+/g, " ").trim());
+        });
+        if (cells.length > 0) rows.push(cells.join("\\t"));
+      });
+      if (rows.length > 0) blocks.push(rows.join("\\n"));
+    });
+    return blocks.join("\\n\\n");
+  }
+
+  function downloadMarkdownText(rawText) {
+    const base = String((activeSnapshot && activeSnapshot.workbookName) || "SheetLens")
+      .replace(/\\.[^.]+$/, "")
+      .replace(/[^A-Za-z0-9._\\-\\u4e00-\\u9fa5]/g, "_");
+    const filename = base + (locale === "zh-CN" ? "-分析报告.md" : "-analysis.md");
+    const blob = new Blob([rawText], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function renderAnswerActions(turn, deliverables) {
+    if (!turn || !turn.actionsBar) return;
+    const raw = (turn.rawAnswerText || "").trim();
+    if (!raw) {
+      turn.actionsBar.classList.remove("visible");
+      turn.actionsBar.innerHTML = "";
+      return;
+    }
+    const hasTable = turn.answerEl.querySelectorAll("table").length > 0;
+    const delivs = Array.isArray(deliverables) ? deliverables : ((activeSnapshot && activeSnapshot.deliverables) || []);
+
+    let html =
+      '<button type="button" class="action-pill pressable act-copy">' +
+      '<svg class="ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>' +
+      "<span>" + esc(t("copyAnswer")) + "</span></button>" +
+      (hasTable
+        ? '<button type="button" class="action-pill pressable act-copy-tbl">' +
+          '<svg class="ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></svg>' +
+          "<span>" + esc(t("copyTables")) + "</span></button>"
+        : "") +
+      '<button type="button" class="action-pill pressable act-dl-md">' +
+      '<svg class="ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>' +
+      "<span>" + esc(t("downloadMd")) + "</span></button>";
+
+    delivs.slice(0, 3).forEach((d) => {
+      html +=
+        '<a class="action-pill pressable" href="' + esc(d.downloadUrl || d.url) + '" download>' +
+        '<svg class="ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>' +
+        "<span>" + esc(d.filename) + "</span></a>";
+    });
+
+    turn.actionsBar.innerHTML = html;
+    turn.actionsBar.classList.add("visible");
+
+    const copyBtn = turn.actionsBar.querySelector(".act-copy");
+    if (copyBtn) copyBtn.addEventListener("click", () => copyTextToClipboard(raw, copyBtn));
+
+    const copyTblBtn = turn.actionsBar.querySelector(".act-copy-tbl");
+    if (copyTblBtn) {
+      copyTblBtn.addEventListener("click", () => {
+        const tsv = extractTablesAsTsv(turn.answerEl);
+        if (tsv) copyTextToClipboard(tsv, copyTblBtn);
+      });
+    }
+
+    const dlBtn = turn.actionsBar.querySelector(".act-dl-md");
+    if (dlBtn) dlBtn.addEventListener("click", () => downloadMarkdownText(raw));
+  }
+
   function finalizeTurnUi(d) {
     const turn = activeTurn || ensureTurnGroup();
     turn.tDot.classList.remove("running");
@@ -2028,6 +2475,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       turn.rawAnswerText = d.answerText;
       turn.answerEl.innerHTML = renderMarkdownWithCitations(d.answerText);
       bindCitationClicks(turn.answerEl);
+      renderAnswerActions(turn, d.deliverables);
     }
 
     if (hitCap) {
@@ -2120,6 +2568,65 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     if (spotEl) spotEl.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
+  function humanizeGateId(id) {
+    const zh = {
+      G1_STRUCTURE: "表头与数据区域检查",
+      G2_SUMMARY_RECONCILIATION: "小计/合计账实核对",
+      G3_HIDDEN_FILTER: "隐藏行与筛选态检查",
+      G4_FORMULA_FIDELITY: "公式报错与数值完整度",
+      G5_UNIT_SCALE: "单位与量纲一致性",
+    };
+    const en = {
+      G1_STRUCTURE: "Header & Region Structure",
+      G2_SUMMARY_RECONCILIATION: "Subtotal Reconciliation",
+      G3_HIDDEN_FILTER: "Hidden & Filtered Rows",
+      G4_FORMULA_FIDELITY: "Formula Integrity",
+      G5_UNIT_SCALE: "Unit & Scale Consistency",
+    };
+    return (locale === "zh-CN" ? zh[id] : en[id]) || id;
+  }
+
+  function humanizeSeverity(sev) {
+    if (locale === "zh-CN") {
+      if (sev === "HARD_BLOCK") return "已拦截";
+      if (sev === "SOFT_BLOCK") return "需关注";
+      if (sev === "CLARIFY") return "待确认";
+      if (sev === "WARN") return "提醒";
+      return "正常";
+    }
+    return sev;
+  }
+
+  function humanizeBasis(basis) {
+    if (locale === "zh-CN") {
+      if (basis === "reconciled") return "已与原表合计勾稽一致";
+      if (basis === "no_source_checksum") return "原表无合计行，按明细统计";
+      if (basis === "override_accepted") return "已按确认口径统计";
+      return basis || "已整理";
+    }
+    return basis || "verified";
+  }
+
+  function renderMiniPreviewTable(cols, rows) {
+    if (!Array.isArray(cols) || cols.length === 0 || !Array.isArray(rows) || rows.length === 0) return "";
+    const maxCols = Math.min(cols.length, 6);
+    const maxRows = Math.min(rows.length, 8);
+    let h = '<div class="mini-table-wrap"><table class="mini-table"><thead><tr>';
+    for (let c = 0; c < maxCols; c++) h += "<th>" + esc(cols[c]) + "</th>";
+    h += "</tr></thead><tbody>";
+    for (let r = 0; r < maxRows; r++) {
+      const row = rows[r];
+      h += "<tr>";
+      for (let c = 0; c < maxCols; c++) {
+        const v = Array.isArray(row) ? row[c] : (row && typeof row === "object" ? row[cols[c]] : "");
+        h += "<td>" + esc(v === null || v === undefined ? "" : v) + "</td>";
+      }
+      h += "</tr>";
+    }
+    h += "</tbody></table></div>";
+    return h;
+  }
+
   function renderSqlAndAudit(snap) {
     if (!snap) return;
     const ledger = snap.ledger || {};
@@ -2137,22 +2644,26 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       let out = "";
       for (const qid of qIds) {
         const q = queries[qid];
-        const gran = (q.provenance && q.provenance.granularity) || "query_scoped";
         out +=
           '<div class="art-card">' +
           '<div class="art-card-head">' +
           '<div><button type="button" class="cite-pill pressable" data-qid="' + esc(qid) + '">' + esc(qid) + "</button> " +
-          '<span style="font-size:12px;color:var(--muted);">' + esc(gran) + " · " + esc(q.total_rows ?? 0) + " rows</span></div>" +
+          '<span style="font-size:12px;color:var(--muted);">' + esc(fmt("rowsCount", { n: q.total_rows ?? 0 })) + "</span></div>" +
           "</div>" +
-          '<pre class="art-sql">' + esc(q.sql || "") + "</pre>" +
+          renderMiniPreviewTable(q.columns, q.preview_rows) +
+          '<details class="sql-details"><summary>' + esc(t("viewRawSql")) + "</summary>" +
+          '<pre class="art-sql">' + esc(q.sql || "") + "</pre></details>" +
           "</div>";
+      }
+      if (tIds.length > 0) {
+        out += '<div style="font-size:11.5px;font-weight:600;color:var(--muted);margin:14px 0 4px;">' + esc(t("recognizedTables")) + "</div>";
       }
       for (const tid of tIds) {
         const tb = tables[tid];
         out +=
           '<div class="art-card">' +
-          '<div class="art-card-head"><strong style="font-size:13px;">' + esc(tid) + '</strong><span style="font-size:11.5px;color:var(--muted);">' +
-          esc(tb.sheet || "") + " · " + esc(tb.verification_basis || "") + " · " + esc(tb.row_count ?? 0) + " rows</span></div>" +
+          '<div class="art-card-head"><strong style="font-size:13px;">' + esc(tb.sheet || tid) + '</strong><span style="font-size:11.5px;color:var(--muted);">' +
+          esc(humanizeBasis(tb.verification_basis)) + " · " + esc(fmt("rowsCount", { n: tb.row_count ?? 0 })) + "</span></div>" +
           "</div>";
       }
       sqlBox.innerHTML = out;
@@ -2170,9 +2681,10 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     if (criticVerdicts.length > 0) {
       criticVerdicts.forEach((cv) => {
         const col = cv.status === "PASS" ? "var(--pine)" : cv.status === "FAIL" ? "var(--crimson)" : "var(--amber)";
+        const stLabel = cv.status === "PASS" ? t("criticPass") : cv.status === "FAIL" ? t("criticFail") : cv.status;
         auditHtml +=
-          '<div class="art-card"><div class="art-card-head"><strong style="font-size:13px;">Independent Critic #' + esc(cv.attempt || 1) +
-          '</strong><span style="font-family:var(--font-mono);font-size:12px;font-weight:600;color:' + col + ';">' + esc(cv.status) + "</span></div></div>";
+          '<div class="art-card"><div class="art-card-head"><strong style="font-size:13px;">' + esc(t("criticShort")) + " #" + esc(cv.attempt || 1) +
+          '</strong><span style="font-size:12px;font-weight:600;color:' + col + ';">' + esc(stLabel) + "</span></div></div>";
       });
     }
     for (const tid of tIds) {
@@ -2180,32 +2692,46 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       (tb.gate_verdicts || []).forEach((g) => {
         const col = g.severity === "HARD_BLOCK" ? "var(--crimson)" : g.severity === "SOFT_BLOCK" ? "var(--amber)" : "var(--pine)";
         auditHtml +=
-          '<div class="art-card"><div class="art-card-head"><span style="font-size:12.5px;font-weight:550;">' + esc(g.id) +
-          '</span><span style="font-size:11px;font-weight:600;color:' + col + ';">' + esc(g.severity) + "</span></div>" +
+          '<div class="art-card"><div class="art-card-head"><span style="font-size:12.5px;font-weight:550;">' + esc(humanizeGateId(g.id)) +
+          '</span><span style="font-size:11px;font-weight:600;color:' + col + ';">' + esc(humanizeSeverity(g.severity)) + "</span></div>" +
           '<div style="font-size:12px;color:var(--ink-secondary);">' + esc(g.message || "") + "</div></div>";
       });
     }
-    auditEl.innerHTML = auditHtml || '<div class="empty-hint" style="padding:14px 0;">' + esc(t("noGates")) + "</div>";
+    auditEl.innerHTML =
+      '<div style="font-size:11.5px;font-weight:600;color:var(--muted);margin-bottom:4px;">' + esc(t("riskChecks")) + "</div>" +
+      (auditHtml || '<div class="empty-hint" style="padding:14px 0;">' + esc(t("noGates")) + "</div>");
 
     const delivEl = document.getElementById("deliverables-content");
     const delivs = snap.deliverables || [];
+    const quickExportBar =
+      '<div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:10px;">' +
+      '<button type="button" class="action-pill pressable" id="quick-export-html">' + esc(t("exportHtmlQuick")) + "</button>" +
+      '<button type="button" class="action-pill pressable" id="quick-export-xlsx">' + esc(t("exportXlsxQuick")) + "</button>" +
+      "</div>";
+
     if (delivs.length === 0) {
-      delivEl.innerHTML = '<div class="empty-hint" style="padding:14px 0;">' + esc(t("noDeliverables")) + "</div>";
+      delivEl.innerHTML =
+        '<div style="font-size:11.5px;font-weight:600;color:var(--muted);margin-bottom:4px;">' + esc(t("exportedFiles")) + "</div>" +
+        '<div style="font-size:12.5px;color:var(--muted);padding:8px 0;">' + esc(t("noDeliverables")) + "</div>" +
+        quickExportBar;
     } else {
-      delivEl.innerHTML = delivs
-        .map((d) => {
-          const isHtml = d.format === "html_report" || String(d.filename || "").endsWith(".html");
-          return (
-            '<div class="deliv-row">' +
-            '<div><div style="font-size:13px;font-weight:550;">' + esc(d.filename) + '</div>' +
-            '<div style="font-size:11.5px;color:var(--muted);">' + esc(d.format) + (d.degradedReason ? " · " + esc(d.degradedReason) : "") + "</div></div>" +
-            '<div style="display:flex;gap:6px;">' +
-            (isHtml ? '<button type="button" class="btn-ghost active pressable" data-preview-url="' + esc(d.previewUrl || d.url) + '">' + esc(t("previewHtml")) + "</button>" : "") +
-            '<a class="btn-ghost pressable" href="' + esc(d.downloadUrl || d.url) + '" download style="text-decoration:none;border:1px solid var(--hairline-strong);">' + esc(t("download")) + "</a>" +
-            "</div></div>"
-          );
-        })
-        .join("");
+      delivEl.innerHTML =
+        '<div style="font-size:11.5px;font-weight:600;color:var(--muted);margin-bottom:8px;">' + esc(t("exportedFiles")) + "</div>" +
+        delivs
+          .map((d) => {
+            const isHtml = d.format === "html_report" || String(d.filename || "").endsWith(".html");
+            return (
+              '<div class="deliv-row">' +
+              '<div><div style="font-size:13px;font-weight:550;">' + esc(d.filename) + '</div>' +
+              '<div style="font-size:11.5px;color:var(--muted);">' + esc(d.degradedReason || (isHtml ? "离线交互报告" : "导出数据文件")) + "</div></div>" +
+              '<div style="display:flex;gap:6px;">' +
+              (isHtml ? '<button type="button" class="btn-ghost active pressable" data-preview-url="' + esc(d.previewUrl || d.url) + '">' + esc(t("previewHtml")) + "</button>" : "") +
+              '<a class="btn-ghost pressable" href="' + esc(d.downloadUrl || d.url) + '" download style="text-decoration:none;border:1px solid var(--hairline-strong);">' + esc(t("download")) + "</a>" +
+              "</div></div>"
+            );
+          })
+          .join("") +
+        quickExportBar;
 
       delivEl.querySelectorAll("[data-preview-url]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -2214,6 +2740,11 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
         });
       });
     }
+
+    const qHtml = document.getElementById("quick-export-html");
+    if (qHtml) qHtml.addEventListener("click", () => sendFollowUpPrompt(t("exportHtmlPrompt")));
+    const qXlsx = document.getElementById("quick-export-xlsx");
+    if (qXlsx) qXlsx.addEventListener("click", () => sendFollowUpPrompt(t("exportXlsxPrompt")));
   }
 
   /* Public provenance highlighting API (required by contract & tests) */
@@ -2285,7 +2816,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     document.getElementById("chat-file-pill").textContent = activeSnapshot.workbookName || "";
     document.getElementById("header-verify-btn").classList.toggle("active", Boolean(activeSnapshot.verify));
     document.getElementById("session-meta-foot").textContent =
-      (activeSnapshot.workbookName || "") + " · T" + (activeSnapshot.turnCount || 1);
+      (activeSnapshot.workbookName ? activeSnapshot.workbookName + " · " : "") + t("readyMeta");
 
     renderPlan(activeSnapshot.currentPlan);
     renderSqlAndAudit(activeSnapshot);
@@ -2498,6 +3029,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
         turn.rawAnswerText = activeSnapshot.answerText;
         turn.answerEl.innerHTML = renderMarkdownWithCitations(activeSnapshot.answerText);
         bindCitationClicks(turn.answerEl);
+        renderAnswerActions(turn, activeSnapshot.deliverables);
       }
       if (activeSnapshot.hitTurnCap || activeSnapshot.stoppedReason === "max_turns") {
         renderTurnCapBanner(turn, activeSnapshot.turnsUsed, activeSnapshot.maxTurns);
@@ -2523,10 +3055,11 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       list.innerHTML = items
         .map((s) => {
           const active = s.sessionId === activeSessionId ? " active" : "";
+          const stText = s.status === "running" ? t("statusRunning") : t("statusDone");
           return (
             '<button type="button" class="session-item pressable' + active + '" data-sid="' + esc(s.sessionId) + '">' +
             '<span class="session-item-title">' + esc(s.title || s.workbookName || s.sessionId) + "</span>" +
-            '<span class="session-item-meta">' + esc(s.workbookName || "") + " · T" + esc(s.turnCount || 1) + "</span>" +
+            '<span class="session-item-meta">' + esc(s.workbookName || "") + " · " + esc(stText) + "</span>" +
             "</button>"
           );
         })
@@ -2534,8 +3067,8 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       list.querySelectorAll("[data-sid]").forEach((btn) => {
         btn.addEventListener("click", () => openSession(btn.getAttribute("data-sid")));
       });
-    } catch {
-      // non-fatal
+    } catch (err) {
+      console.warn("Session list refresh failed:", err);
     }
   }
 
@@ -2548,6 +3081,10 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   });
 
   document.getElementById("new-session-btn").addEventListener("click", showWelcome);
+
+  document.getElementById("toggle-sidebar-btn").addEventListener("click", () => {
+    shell.classList.toggle("sidebar-hidden");
+  });
 
   document.getElementById("toggle-artifact-btn").addEventListener("click", () => {
     shell.classList.toggle("artifact-hidden");
