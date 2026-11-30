@@ -79,8 +79,36 @@ export function loadEvalTasks(options: LoadEvalTasksOptions): {
   mimotable: EvalTask[];
 } {
   const repoRoot = resolveRepoRoot(options.repoRoot);
-  const applyLimit = (tasks: EvalTask[]) =>
-    options.limit && options.limit > 0 ? tasks.slice(0, options.limit) : tasks;
+  // When limiting a multi-workbook suite, sample round-robin across workbooks so
+  // small runs cover diverse dirty-table failure modes instead of only workbook #1.
+  const applyLimit = (tasks: EvalTask[]) => {
+    if (!options.limit || options.limit <= 0 || options.limit >= tasks.length) {
+      return tasks;
+    }
+    const groups = new Map<string, EvalTask[]>();
+    for (const task of tasks) {
+      const key = task.workbook_rel_path || task.task_id;
+      const list = groups.get(key) ?? [];
+      list.push(task);
+      groups.set(key, list);
+    }
+    const picked: EvalTask[] = [];
+    const buckets = [...groups.values()];
+    let round = 0;
+    while (picked.length < options.limit) {
+      let added = false;
+      for (const b of buckets) {
+        if (round < b.length) {
+          picked.push(b[round]);
+          added = true;
+          if (picked.length >= options.limit) break;
+        }
+      }
+      if (!added) break;
+      round += 1;
+    }
+    return picked;
+  };
 
   const synthetic =
     options.track === "synthetic" || options.track === "both"

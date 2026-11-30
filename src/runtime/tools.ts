@@ -136,9 +136,6 @@ function formatEnvelopeForModel(toolName: string, envelope: ToolEnvelope<any>): 
         if ((d.excluded_hidden_rows?.length ?? 0) > 0) {
           parts.push(`  excluded_hidden_rows=${JSON.stringify(d.excluded_hidden_rows)}`);
         }
-        if ((d.table_traps?.length ?? 0) > 0) {
-          parts.push(`  table_traps=${JSON.stringify(d.table_traps)}`);
-        }
       } else {
         parts.push(JSON.stringify(envelope.data));
       }
@@ -148,13 +145,11 @@ function formatEnvelopeForModel(toolName: string, envelope: ToolEnvelope<any>): 
     case "query_canonical": {
       if (envelope.status === "ok") {
         const d = envelope.data as QueryCanonicalData;
+        const shownRows = (d.preview_rows ?? []).slice(0, 25);
         parts.push(
           `query_id=${d.query_id} total_rows=${d.total_rows} truncated=${d.truncated} provenance=${d.provenance?.granularity} tables=${JSON.stringify(d.provenance?.tables ?? [])}`,
         );
-        parts.push(`  preview_rows=${JSON.stringify(d.preview_rows)}`);
-        if ((d.query_traps?.length ?? 0) > 0) {
-          parts.push(`  query_traps=${JSON.stringify(d.query_traps)}`);
-        }
+        parts.push(`  preview_rows=${JSON.stringify(shownRows)}`);
       } else {
         parts.push(JSON.stringify(envelope.data));
       }
@@ -186,8 +181,11 @@ function formatEnvelopeForModel(toolName: string, envelope: ToolEnvelope<any>): 
     }
   }
 
-  if ((envelope.gates_and_traps?.length ?? 0) > 0) {
-    parts.push(`  gates_and_traps=${JSON.stringify(envelope.gates_and_traps)}`);
+  const actionableGates = (envelope.gates_and_traps ?? []).filter(
+    (g: any) => g && g.severity !== "PASS",
+  );
+  if (actionableGates.length > 0) {
+    parts.push(`  gates_and_traps=${JSON.stringify(actionableGates)}`);
   }
   if ((envelope.next_actions?.length ?? 0) > 0) {
     parts.push(`  next_actions=${JSON.stringify(envelope.next_actions)}`);

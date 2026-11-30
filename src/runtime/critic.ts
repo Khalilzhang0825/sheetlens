@@ -304,7 +304,7 @@ export function formatCriticRetryPrompt(verdict: CriticVerdictRecord): string {
     );
   }
   lines.push(
-    "Please investigate and fix every finding above by re-querying canonical tables or inspecting source cells as needed, re-export any deliverable if applicable, and provide a corrected final answer with accurate [q_XX] citations.",
+    "Please investigate and fix every finding above by re-querying canonical tables or inspecting source cells as needed, re-export any deliverable if applicable, and provide a corrected final answer with accurate [q_XX] citations. IMPORTANT: Preserve all previously SQL-verified figures and dual-caliber comparison values (e.g., visible-only vs include-hidden totals) unless a finding above explicitly proved them wrong.",
   );
   return lines.join("\n");
 }
@@ -394,11 +394,45 @@ export async function runIndependentCritic(
     });
   }
 
+  const compactQueries: Record<string, unknown> = {};
+  for (const [qid, q] of Object.entries(options.packet.queries)) {
+    compactQueries[qid] = {
+      sql: q.sql,
+      table_ids: q.table_ids,
+      total_rows: q.total_rows,
+      preview_rows: q.preview_rows.slice(0, 15),
+      granularity: q.provenance?.granularity,
+      ...(q.query_traps.length > 0 ? { traps: q.query_traps } : {}),
+    };
+  }
+  const compactPacket = {
+    answer_text: options.packet.answer_text,
+    tables: options.packet.tables.map((t) => ({
+      table_id: t.table_id,
+      sheet: t.sheet,
+      source_range: t.source_range,
+      status: t.status,
+      basis: t.verification_basis,
+      rows: t.row_count,
+      excluded_summary_rows: t.excluded_summary_rows,
+      excluded_hidden_rows: t.excluded_hidden_rows,
+      non_pass_gates: (t.gate_verdicts ?? []).filter((g) => g.verdict !== "PASS"),
+      ...(t.table_traps?.length ? { traps: t.table_traps } : {}),
+    })),
+    queries: compactQueries,
+    ...(options.packet.gate_overrides.length > 0 ? { gate_overrides: options.packet.gate_overrides } : {}),
+    ...(options.packet.reconciliation_mismatches.length > 0
+      ? { reconciliation_mismatches: options.packet.reconciliation_mismatches }
+      : {}),
+    ...(options.packet.ambiguity_points.length > 0 ? { ambiguity_points: options.packet.ambiguity_points } : {}),
+    unverified_by_sql: options.packet.unverified_by_sql,
+  };
+
   const promptText = [
     "Verify the following Analyst answer and executed SQL evidence independently.",
     "VerificationPacket:",
-    JSON.stringify(options.packet, null, 2),
-  ].join("\n\n");
+    JSON.stringify(compactPacket),
+  ].join("\n");
 
   await criticAgent.prompt(promptText);
 
