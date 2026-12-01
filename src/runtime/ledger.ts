@@ -566,6 +566,22 @@ export class SessionLedger {
         break;
       }
 
+      case "generate_report": {
+        if (envelope.status === "ok") {
+          const data = envelope.data as Partial<ExportDeliverableData> & { cancelled?: boolean };
+          if (!data.cancelled && typeof data.artifact_path === "string" && data.artifact_path.length > 0) {
+            this.deliverables.push({
+              format: "html_report",
+              artifact_path: data.artifact_path,
+              ...(Array.isArray(data.artifacts) ? { artifacts: data.artifacts } : {}),
+              ...(Array.isArray(data.table_ids) ? { table_ids: data.table_ids } : {}),
+              ...(data.source_unmodified !== undefined ? { source_unmodified: data.source_unmodified } : {}),
+            });
+          }
+        }
+        break;
+      }
+
       case "request_clarification": {
         if (envelope.status === "ok") {
           const params = args as RequestClarificationParams;
