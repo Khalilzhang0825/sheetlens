@@ -13,6 +13,7 @@ import {
 } from "../runtime/presenter.js";
 import type { SessionStore } from "../runtime/session-store.js";
 import { SessionLedger } from "../runtime/ledger.js";
+import { loadTableRecipeFromFile, type RecipeSchemaDriftReport, type TableRecipe } from "../runtime/recipe.js";
 import {
   formatAuditTrailerMarkdown,
   SheetLensRuntime,
@@ -59,6 +60,7 @@ export type CliRunOutcome =
       help: false;
       options: CliOptions | CliReplOptions;
       result: SheetLensRunResult;
+      recipeDriftReport?: RecipeSchemaDriftReport;
       repl?: boolean;
     }
   | { exitCode: 1; help: false; error: string };
@@ -161,11 +163,30 @@ export async function runCli(argv: string[], deps: CliDependencies = {}): Promis
 
   const options = parsed.options;
   const locale = normalizeLocale(options.locale);
-  const resolvedWorkbook = path.resolve(options.workbookPath);
-  if (!fs.existsSync(resolvedWorkbook)) {
-    const msg = `Workbook file not found: ${resolvedWorkbook}`;
-    stderr.write(`Error: ${msg}\n`);
-    return { exitCode: 1, help: false, error: msg };
+  const rawWorkbookPaths =
+    options.workbookPaths && options.workbookPaths.length > 0
+      ? options.workbookPaths
+      : [options.workbookPath];
+  const resolvedWorkbooks = rawWorkbookPaths.map((wb) => path.resolve(wb));
+  for (const resolvedWb of resolvedWorkbooks) {
+    if (!fs.existsSync(resolvedWb)) {
+      const msg = `Workbook file not found: ${resolvedWb}`;
+      stderr.write(`Error: ${msg}\n`);
+      return { exitCode: 1, help: false, error: msg };
+    }
+  }
+  const resolvedWorkbook = resolvedWorkbooks[0];
+  const additionalWorkbooks = resolvedWorkbooks.slice(1);
+
+  let loadedRecipe: TableRecipe | undefined;
+  if (options.recipePath) {
+    try {
+      loadedRecipe = loadTableRecipeFromFile(path.resolve(options.recipePath));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      stderr.write(`Error: ${msg}\n`);
+      return { exitCode: 1, help: false, error: msg };
+    }
   }
 
   const sessionDir = options.outDir
@@ -204,6 +225,8 @@ export async function runCli(argv: string[], deps: CliDependencies = {}): Promis
     ...(options.sessionsDir ? { sessionsRoot: path.resolve(options.sessionsDir), persistSession: true } : {}),
     ...(deps.sessionStore ? { sessionStore: deps.sessionStore, persistSession: true } : {}),
     workbookPath: resolvedWorkbook,
+    ...(additionalWorkbooks.length > 0 ? { additionalWorkbooks } : {}),
+    ...(options.playbooks?.length ? { preloadPlaybooks: options.playbooks } : {}),
     mode: options.mode,
     model,
     streamFn,
@@ -229,6 +252,17 @@ export async function runCli(argv: string[], deps: CliDependencies = {}): Promis
     },
   });
 
+  if (options.playbooks?.length) {
+    const available = new Set(runtime.getPlaybookCatalog().map((p) => p.name));
+    const unknown = options.playbooks.filter((name) => !available.has(name));
+    if (unknown.length > 0) {
+      await runtime.close();
+      const msg = `Unknown --playbook name(s): ${unknown.join(", ")} (available: ${[...available].join(", ")})`;
+      stderr.write(`Error: ${msg}\n`);
+      return { exitCode: 1, help: false, error: msg };
+    }
+  }
+
   const unsubscribe = runtime.subscribe((event) => {
     appendAgentEventToTrace(traceEvents, "analyst", event);
     const line = formatProgressEvent("analyst", event, locale, pendingArgs);
@@ -236,6 +270,23 @@ export async function runCli(argv: string[], deps: CliDependencies = {}): Promis
   });
 
   try {
+    let recipeDriftReport: RecipeSchemaDriftReport | undefined;
+    if (loadedRecipe) {
+      const applied = await runtime.applyRecipe(loadedRecipe);
+      recipeDriftReport = applied.driftReport;
+      stderr.write(`[recipe] Loaded '${applied.recipe.name}' (v${applied.recipe.version})\n`);
+      if (applied.driftReport.has_drift) {
+        stderr.write(
+          `[recipe][drift:${applied.driftReport.severity}] ${applied.driftReport.summary}\n`,
+        );
+        for (const item of applied.driftReport.items) {
+          stderr.write(`  - [${item.severity.toUpperCase()}][${item.kind}] ${item.message}\n`);
+        }
+      } else {
+        stderr.write(`[recipe] ${applied.driftReport.summary}\n`);
+      }
+    }
+
     const result = await runtime.run(options.question, { verify: options.verify });
 
     if (options.traceReplay || options.exportHtmlTrace) {
@@ -286,7 +337,13 @@ export async function runCli(argv: string[], deps: CliDependencies = {}): Promis
     }
 
     stdout.write(`\n${result.auditTrailerText}\n`);
-    return { exitCode: 0, help: false, options, result };
+    return {
+      exitCode: 0,
+      help: false,
+      options,
+      result,
+      ...(recipeDriftReport ? { recipeDriftReport } : {}),
+    };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     stderr.write(`Error: ${msg}\n`);

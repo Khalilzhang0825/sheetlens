@@ -16,12 +16,15 @@ import {
   type AddWorkbookParams,
   type CriticVerdictRecord,
   type ExportDeliverableParams,
+  type InspectWorkbookData,
   type NormalizeRegionParams,
   type PeekRegionData,
   type PlanSnapshot,
   type PromoteWorkbookData,
   type PromoteWorkbookParams,
   type QueryCanonicalParams,
+  type ReconcileTablesParams,
+  type ReconciliationSummaryData,
   type RemoveWorkbookData,
   type RequestClarificationData,
   type RequestClarificationParams,
@@ -31,6 +34,8 @@ import {
   type TransformWorkbookData,
   type TransformWorkbookParams,
   type UpdatePlanParams,
+  type WorkbookDiffData,
+  type WorkbookDiffParams,
   type WorkbookEntryInfo,
 } from "../contracts.js";
 import { WorkerSupervisor, type WorkerSupervisorOptions } from "../worker/supervisor.js";
@@ -69,7 +74,19 @@ import {
   type PlaybookDocument,
   type PlaybookRegistry,
 } from "./playbooks.js";
-import type { ReferenceStyleInput, ReferenceStyleSummary } from "./report-bundle.js";
+import {
+  detectRecipeSchemaDrift,
+  exportTableRecipe,
+  formatRecipeContextMessage,
+  type RecipeCurrentWorkbookSchema,
+  type RecipeSchemaDriftReport,
+  type TableRecipe,
+} from "./recipe.js";
+import type {
+  ReferenceStyleInput,
+  ReferenceStyleSummary,
+  ReportDesignPlan,
+} from "./report-bundle.js";
 import {
   createGenerateReportTool,
   DEFAULT_REPORT_DESIGNER_MAX_STEPS,
@@ -189,6 +206,7 @@ export interface SheetLensRuntimeOptions {
   reportMaxSteps?: number;
   reportHtmlVerifier?: ReportHtmlVerifier;
   activeRecipe?: ActiveRecipeHook;
+  recipe?: TableRecipe;
   referenceStyle?: ReferenceStyleInput | ReferenceStyleSummary;
   onReportDesignerEvent?: (event: AgentEvent) => void | Promise<void>;
   workspaceRoot?: string;
@@ -232,6 +250,17 @@ export interface SheetLensRunResult {
 
 export interface SheetLensCompactResult extends CompactContextResult {
   thrashingGuarded: boolean;
+}
+
+export interface ApplyRecipeOptions {
+  currentSchemas?: RecipeCurrentWorkbookSchema[];
+  inspectCurrentWorkbooks?: boolean;
+}
+
+export interface ApplyRecipeResult {
+  recipe: TableRecipe;
+  driftReport: RecipeSchemaDriftReport;
+  preloadedPlaybooks: string[];
 }
 
 function extractTextFromAssistant(message: AssistantMessage | undefined): string {
@@ -402,6 +431,12 @@ export class SheetLensRuntime {
   private readonly reportMaxSteps: number;
   private reportHtmlVerifier?: ReportHtmlVerifier;
   private activeRecipe?: ActiveRecipeHook;
+  private appliedRecipe?: TableRecipe;
+  private appliedRecipeDriftReport?: RecipeSchemaDriftReport;
+  private pendingRecipeContextMessage: string | null = null;
+  private initialRecipePending?: TableRecipe;
+  private readonly playbooksOptions: { builtinDir?: string; customDir?: string; explicitDisabled: boolean };
+  private lazyPlaybookRegistry?: PlaybookRegistry;
   private referenceStyle?: ReferenceStyleInput | ReferenceStyleSummary;
   private readonly runtimeListeners = new Set<(event: SheetLensRuntimeEvent) => void | Promise<void>>();
   private readonly memoryDir: string;
@@ -434,7 +469,16 @@ export class SheetLensRuntime {
     this.enablePlanTool = options.enablePlanTool ?? this.mode === "interactive";
     this.enableTransformTool = options.enableTransformTool ?? this.mode === "interactive";
     this.enableMemory = options.enableMemory ?? this.mode === "interactive";
-    this.enablePlaybooks = options.enablePlaybooks ?? this.mode === "interactive";
+    this.enablePlaybooks =
+      options.enablePlaybooks ??
+      (this.mode === "interactive" ||
+        Boolean(options.preloadPlaybooks?.length) ||
+        Boolean(options.recipe?.playbooks?.length));
+    this.playbooksOptions = {
+      builtinDir: options.builtinPlaybooksDir,
+      customDir: options.playbooksDir,
+      explicitDisabled: options.enablePlaybooks === false,
+    };
     this.enableReportDesigner = options.enableReportDesigner ?? this.mode === "interactive";
     this.playbookRegistry = this.enablePlaybooks
       ? discoverPlaybooks({
@@ -522,7 +566,17 @@ export class SheetLensRuntime {
     this.reportGetApiKey = options.reportGetApiKey ?? options.getApiKey;
     this.reportMaxSteps = options.reportMaxSteps ?? DEFAULT_REPORT_DESIGNER_MAX_STEPS;
     this.reportHtmlVerifier = options.reportHtmlVerifier;
-    this.activeRecipe = options.activeRecipe;
+    this.activeRecipe = options.recipe ?? options.activeRecipe;
+    if (options.recipe) {
+      this.appliedRecipe = structuredClone(options.recipe);
+      this.initialRecipePending = structuredClone(options.recipe);
+      for (const pb of options.recipe.playbooks ?? []) {
+        const trimmed = pb.trim();
+        if (trimmed && !this.pendingPreloadPlaybooks.includes(trimmed)) {
+          this.pendingPreloadPlaybooks.push(trimmed);
+        }
+      }
+    }
     this.referenceStyle = options.referenceStyle;
     this.onReportDesignerEvent = options.onReportDesignerEvent;
     this.effectiveThinkingLevel = resolveEffectiveThinkingLevel(
@@ -807,6 +861,20 @@ export class SheetLensRuntime {
     return env;
   }
 
+  async workbookDiff(params: WorkbookDiffParams): Promise<ToolEnvelope<WorkbookDiffData>> {
+    await this.ensureWorkspaceWorkbooksSynced();
+    return this.supervisor.workbookDiff(params, {
+      allowed_tables: this.ledger.getAllowedTables(),
+    });
+  }
+
+  async reconcileTables(params: ReconcileTablesParams): Promise<ToolEnvelope<ReconciliationSummaryData>> {
+    await this.ensureWorkspaceWorkbooksSynced();
+    return this.supervisor.reconcileTables(params, {
+      allowed_tables: this.ledger.getAllowedTables(),
+    });
+  }
+
   async close(): Promise<void> {
     await this.supervisor.close();
   }
@@ -816,8 +884,21 @@ export class SheetLensRuntime {
     return estimateContextTokens(folded);
   }
 
+  private getEffectivePlaybookRegistry(): PlaybookRegistry {
+    if (this.playbookRegistry.size > 0 || this.playbooksOptions.explicitDisabled) {
+      return this.playbookRegistry;
+    }
+    if (!this.lazyPlaybookRegistry) {
+      this.lazyPlaybookRegistry = discoverPlaybooks({
+        builtinDir: this.playbooksOptions.builtinDir,
+        customDir: this.playbooksOptions.customDir,
+      });
+    }
+    return this.lazyPlaybookRegistry;
+  }
+
   getPlaybookCatalog(): PlaybookCatalogEntry[] {
-    return this.playbookRegistry.listCatalog();
+    return this.getEffectivePlaybookRegistry().listCatalog();
   }
 
   getLoadedPlaybooks(): string[] {
@@ -826,7 +907,7 @@ export class SheetLensRuntime {
 
   preloadPlaybook(name: string): PlaybookDocument | null {
     const trimmed = name.trim();
-    const doc = this.playbookRegistry.get(trimmed);
+    const doc = this.getEffectivePlaybookRegistry().get(trimmed);
     if (!doc) {
       return null;
     }
@@ -842,6 +923,218 @@ export class SheetLensRuntime {
 
   getActiveRecipe(): ActiveRecipeHook | undefined {
     return this.activeRecipe;
+  }
+
+  getAppliedRecipeDriftReport(): RecipeSchemaDriftReport | undefined {
+    return this.appliedRecipeDriftReport ? structuredClone(this.appliedRecipeDriftReport) : undefined;
+  }
+
+  exportRecipe(options?: {
+    name?: string;
+    description?: string;
+    reportDesignPlan?: ReportDesignPlan;
+  }): TableRecipe {
+    const playbooks = [
+      ...this.loadedPlaybooks,
+      ...this.pendingPreloadPlaybooks,
+    ];
+    return exportTableRecipe({
+      ledger: this.ledger,
+      name: options?.name,
+      description: options?.description,
+      playbooks,
+      reportDesignPlan:
+        options?.reportDesignPlan ??
+        this.ledger.lastReportDesignPlan ??
+        this.activeRecipe?.reportDesignPlan,
+    });
+  }
+
+  async applyRecipe(
+    recipe: TableRecipe,
+    options?: ApplyRecipeOptions,
+  ): Promise<ApplyRecipeResult> {
+    const cloned = structuredClone(recipe);
+    this.activeRecipe = cloned;
+    this.appliedRecipe = cloned;
+    this.initialRecipePending = undefined;
+
+    const preloadedPlaybooks: string[] = [];
+    for (const pbName of cloned.playbooks ?? []) {
+      const doc = this.preloadPlaybook(pbName);
+      if (doc) {
+        preloadedPlaybooks.push(doc.meta.name);
+      }
+    }
+
+    let currentSchemas: RecipeCurrentWorkbookSchema[];
+    if (options?.currentSchemas) {
+      currentSchemas = options.currentSchemas;
+    } else if (options?.inspectCurrentWorkbooks === false) {
+      currentSchemas = this.buildSchemasFromLedger();
+    } else {
+      currentSchemas = await this.inspectCurrentWorkbookSchemas(cloned);
+    }
+
+    const driftReport = detectRecipeSchemaDrift(cloned, currentSchemas);
+    this.appliedRecipeDriftReport = driftReport;
+    this.pendingRecipeContextMessage = formatRecipeContextMessage(cloned, driftReport);
+
+    return {
+      recipe: cloned,
+      driftReport,
+      preloadedPlaybooks,
+    };
+  }
+
+  private buildSchemasFromLedger(): RecipeCurrentWorkbookSchema[] {
+    const result: RecipeCurrentWorkbookSchema[] = [];
+    const wbIds = new Set<string>([
+      ...this.ledger.workbooks.keys(),
+      ...this.ledger.workbookMetas.keys(),
+    ]);
+    for (const wbId of [...wbIds].sort((a, b) => a.localeCompare(b))) {
+      const entry = this.ledger.workbooks.get(wbId);
+      const meta = this.ledger.getWorkbookMeta(wbId);
+      const sheetNames = new Set<string>([
+        ...(entry?.sheet_names ?? []),
+        ...(meta?.sheets.map((s) => s.name) ?? []),
+      ]);
+      const sheets: Array<{ sheet: string; columns: string[] }> = [];
+      for (const tbl of this.ledger.activeTables.values()) {
+        if ((tbl.workbook_id || "wb_01") === wbId) {
+          sheetNames.add(tbl.sheet);
+          sheets.push({ sheet: tbl.sheet, columns: tbl.columns.map((c) => c.name) });
+        }
+      }
+      result.push({
+        workbook_id: wbId,
+        filename: entry?.filename ?? meta?.workbook_name,
+        sheet_names: [...sheetNames],
+        sheets,
+      });
+    }
+    return result;
+  }
+
+  private async inspectCurrentWorkbookSchemas(
+    recipe: TableRecipe,
+  ): Promise<RecipeCurrentWorkbookSchema[]> {
+    await this.supervisor.ensureStarted();
+    await this.ensureWorkspaceWorkbooksSynced();
+    const workbooks = await this.listWorkbooks();
+    const schemas: RecipeCurrentWorkbookSchema[] = [];
+
+    const colNumToLetter = (n: number): string => {
+      let col = Math.max(1, n);
+      let out = "";
+      while (col > 0) {
+        const rem = (col - 1) % 26;
+        out = String.fromCharCode(65 + rem) + out;
+        col = Math.floor((col - 1) / 26);
+      }
+      return out;
+    };
+
+    for (let idx = 0; idx < workbooks.length; idx++) {
+      const wb = workbooks[idx];
+      const inspEnv = await this.supervisor.call<InspectWorkbookData>("inspect_workbook", {
+        workbook_id: wb.workbook_id,
+      });
+      if (inspEnv.status !== "ok" || !inspEnv.data) {
+        schemas.push({
+          workbook_id: wb.workbook_id,
+          filename: wb.filename,
+          sheet_names: [...wb.sheet_names],
+          sheets: [],
+        });
+        continue;
+      }
+
+      const sheetMaps = inspEnv.data.sheets ?? [];
+      const sheetMapByName = new Map(sheetMaps.map((s) => [s.name, s]));
+      const expectedSlot =
+        recipe.source_schemas.find((s) => s.workbook_id === wb.workbook_id) ??
+        recipe.source_schemas[idx];
+
+      const targetSheetNames = new Set<string>(
+        (expectedSlot?.sheets ?? []).map((s) => s.sheet),
+      );
+      const inspectedSheets: Array<{ sheet: string; columns: string[] }> = [];
+
+      for (const sheetName of targetSheetNames) {
+        const sm = sheetMapByName.get(sheetName);
+        if (!sm) continue;
+
+        const override = recipe.structural_overrides.find(
+          (ov) =>
+            ov.sheet === sheetName &&
+            (ov.workbook_id === wb.workbook_id || ov.workbook_id === expectedSlot?.workbook_id),
+        );
+        const headerRows =
+          override?.header_rows && override.header_rows.length > 0
+            ? override.header_rows
+            : sm.regions?.[0]?.header_rows && sm.regions[0].header_rows.length > 0
+              ? sm.regions[0].header_rows
+              : [1];
+
+        const minRow = Math.max(1, Math.min(...headerRows));
+        const maxRow = Math.max(minRow, Math.max(...headerRows));
+        const maxCol = Math.min(Math.max(sm.max_col || 1, 1), 100);
+        const range = `A${minRow}:${colNumToLetter(maxCol)}${maxRow}`;
+
+        const peekEnv = await this.supervisor.call<PeekRegionData>("peek_region", {
+          workbook_id: wb.workbook_id,
+          sheet: sheetName,
+          range,
+          max_rows: Math.min(40, maxRow - minRow + 1),
+          include_hidden: true,
+        });
+
+        const columns: string[] = [];
+        if (peekEnv.status === "ok" && peekEnv.data?.rows?.length) {
+          const headerRowSet = new Set(headerRows);
+          const relevantRows = peekEnv.data.rows.filter((r) => headerRowSet.has(r.row));
+          const rowsToUse = relevantRows.length > 0 ? relevantRows : peekEnv.data.rows;
+          const colParts = new Map<string, string[]>();
+          const colOrder: string[] = [];
+          for (const row of rowsToUse) {
+            for (const cell of row.cells) {
+              const colLetter = cell.coord.replace(/\d+$/, "");
+              if (!colParts.has(colLetter)) {
+                colParts.set(colLetter, []);
+                colOrder.push(colLetter);
+              }
+              if (cell.value !== null && cell.value !== undefined) {
+                const txt = String(cell.value).trim();
+                if (txt) {
+                  const arr = colParts.get(colLetter)!;
+                  if (arr[arr.length - 1] !== txt) {
+                    arr.push(txt);
+                  }
+                }
+              }
+            }
+          }
+          for (const colLetter of colOrder) {
+            const joined = (colParts.get(colLetter) ?? []).join("_").trim();
+            if (joined) {
+              columns.push(joined);
+            }
+          }
+        }
+        inspectedSheets.push({ sheet: sheetName, columns });
+      }
+
+      schemas.push({
+        workbook_id: wb.workbook_id,
+        filename: wb.filename,
+        sheet_names: sheetMaps.map((s) => s.name),
+        sheets: inspectedSheets,
+      });
+    }
+
+    return schemas;
   }
 
   setReferenceStyle(style: ReferenceStyleInput | ReferenceStyleSummary | undefined): void {
@@ -901,13 +1194,17 @@ export class SheetLensRuntime {
       }
     }
 
+    await this.supervisor.ensureStarted();
+    await this.ensureWorkspaceWorkbooksSynced();
+    if (this.initialRecipePending) {
+      await this.applyRecipe(this.initialRecipePending);
+    }
     await this.injectWorkbookMemoryIfNeeded();
     await this.injectPreloadedPlaybooksIfNeeded();
+    await this.injectAppliedRecipeIfNeeded();
     this.persistMeta("active");
     this.persistRollout("user_message", { text: userPrompt });
 
-    await this.supervisor.ensureStarted();
-    await this.ensureWorkspaceWorkbooksSynced();
     await this.agent.prompt(userPrompt);
 
     let totalTurnCount = this.turnCount;
@@ -953,13 +1250,17 @@ export class SheetLensRuntime {
     this.clarificationTurnAssistantMsg = null;
     this.turnToolsCalled.clear();
 
+    await this.supervisor.ensureStarted();
+    await this.ensureWorkspaceWorkbooksSynced();
+    if (this.initialRecipePending) {
+      await this.applyRecipe(this.initialRecipePending);
+    }
     await this.injectWorkbookMemoryIfNeeded();
     await this.injectPreloadedPlaybooksIfNeeded();
+    await this.injectAppliedRecipeIfNeeded();
     this.persistMeta("active");
     this.persistRollout("user_message", { text: prompt });
 
-    await this.supervisor.ensureStarted();
-    await this.ensureWorkspaceWorkbooksSynced();
     await this.agent.prompt(prompt);
 
     let totalTurnCount = this.turnCount;
@@ -1081,14 +1382,15 @@ export class SheetLensRuntime {
   }
 
   private async injectPreloadedPlaybooksIfNeeded(): Promise<void> {
-    if (!this.enablePlaybooks || this.pendingPreloadPlaybooks.length === 0) {
+    if (this.playbooksOptions.explicitDisabled || this.pendingPreloadPlaybooks.length === 0) {
       return;
     }
+    const registry = this.getEffectivePlaybookRegistry();
     const toLoad = this.pendingPreloadPlaybooks.splice(0, this.pendingPreloadPlaybooks.length);
     const docs: PlaybookDocument[] = [];
     for (const name of toLoad) {
       if (this.loadedPlaybooks.has(name)) continue;
-      const doc = this.playbookRegistry.get(name);
+      const doc = registry.get(name);
       if (!doc) continue;
       docs.push(doc);
     }
@@ -1129,6 +1431,45 @@ export class SheetLensRuntime {
     for (const doc of docs) {
       await this.recordPlaybookLoaded(doc, "preload");
     }
+  }
+
+  private async injectAppliedRecipeIfNeeded(): Promise<void> {
+    if (!this.pendingRecipeContextMessage) {
+      return;
+    }
+    const recipeText = this.pendingRecipeContextMessage;
+    this.pendingRecipeContextMessage = null;
+    const recipeName = this.appliedRecipe?.name ?? this.activeRecipe?.name ?? "active_recipe";
+    const driftSummary = this.appliedRecipeDriftReport?.summary ?? "Schema drift checked.";
+
+    const recipeUserMsg: AgentMessage = {
+      role: "user",
+      content: recipeText,
+      timestamp: Date.now(),
+    };
+    const recipeAckMsg: AssistantMessage = {
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: `Applied Table Recipe '${recipeName}'. ${driftSummary} I will respect confirmed calibers and structural overrides while keeping all deterministic verification gates strictly enforced.`,
+        },
+      ],
+      api: this.primaryModel.api,
+      provider: this.primaryModel.provider,
+      model: this.primaryModel.id,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: Date.now(),
+    };
+    this.agent.state.messages = [...this.agent.state.messages, recipeUserMsg, recipeAckMsg];
   }
 
   private shouldInvokeCritic(policy: SheetLensVerifyPolicy, isFollowUp = false): boolean {

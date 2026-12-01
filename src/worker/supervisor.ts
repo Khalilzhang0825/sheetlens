@@ -10,12 +10,16 @@ import {
   type PingData,
   type PromoteWorkbookData,
   type PromoteWorkbookParams,
+  type ReconcileTablesParams,
+  type ReconciliationSummaryData,
   type RemoveWorkbookData,
   type RemoveWorkbookParams,
   type RuntimeContext,
   type ToolEnvelope,
   type ViewportSliceData,
   type ViewportSliceParams,
+  type WorkbookDiffData,
+  type WorkbookDiffParams,
   type WorkerRequest,
   type WorkerResponse,
 } from "../contracts.js";
@@ -293,8 +297,10 @@ export class WorkerSupervisor {
         detail,
       });
     })()
-      .catch(() => {
-        // Surfaced on next call() via ensureStarted()
+      .catch((err: unknown) => {
+        this.appendStderr(
+          `[supervisor] respawn failed: ${err instanceof Error ? err.message : String(err)}\n`,
+        );
       })
       .finally(() => {
         this.startPromise = undefined;
@@ -554,6 +560,32 @@ export class WorkerSupervisor {
       "_promote_workbook",
       params as unknown as Record<string, unknown>,
       undefined,
+      options,
+    );
+  }
+
+  async workbookDiff(
+    params: WorkbookDiffParams,
+    runtime?: RuntimeContext,
+    options?: WorkerCallOptions,
+  ): Promise<ToolEnvelope<WorkbookDiffData>> {
+    return this.call<WorkbookDiffData>(
+      "_workbook_diff",
+      params as unknown as Record<string, unknown>,
+      runtime,
+      options,
+    );
+  }
+
+  async reconcileTables(
+    params: ReconcileTablesParams,
+    runtime?: RuntimeContext,
+    options?: WorkerCallOptions,
+  ): Promise<ToolEnvelope<ReconciliationSummaryData>> {
+    return this.call<ReconciliationSummaryData>(
+      "_reconcile_tables",
+      params as unknown as Record<string, unknown>,
+      runtime,
       options,
     );
   }
