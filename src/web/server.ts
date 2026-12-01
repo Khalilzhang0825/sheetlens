@@ -1102,6 +1102,69 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
           return;
         }
 
+        // 10f. POST /api/sessions/:id/recipe/export -> Export portable TableRecipe (recipe.json)
+        if (method === "POST" && subRoute === "recipe/export") {
+          const rawBody = await readRequestBody(req, 1024 * 1024);
+          let payload: Record<string, unknown> = {};
+          if (rawBody.length > 0) {
+            try {
+              payload = JSON.parse(rawBody.toString("utf8")) as Record<string, unknown>;
+            } catch {
+              sendJson(res, 400, { error: "Invalid JSON body", code: ERROR_CODES.INVALID_JSON });
+              return;
+            }
+          }
+          const outcome = manager.exportSessionRecipe(sessionId, {
+            ...(typeof payload.name === "string" ? { name: payload.name } : {}),
+            ...(typeof payload.description === "string" ? { description: payload.description } : {}),
+          });
+          sendJson(res, outcome.statusCode, outcome.body);
+          return;
+        }
+
+        // 10g. POST /api/sessions/:id/recipe/apply -> Apply TableRecipe & return deterministic schema-drift report
+        if (method === "POST" && subRoute === "recipe/apply") {
+          const contentType = String(req.headers["content-type"] ?? "");
+          const rawBody = await readRequestBody(req, Math.min(maxRequestBodyBytes, 5 * 1024 * 1024));
+          let rawRecipe: unknown;
+
+          if (contentType.toLowerCase().includes("multipart/form-data")) {
+            const parsed = parseMultipartFormData(rawBody, contentType);
+            const uploaded = parsed.files[0];
+            rawRecipe = uploaded ? uploaded.content.toString("utf8") : (parsed.fields.recipe ?? "");
+          } else {
+            let payload: Record<string, unknown>;
+            try {
+              payload = JSON.parse(rawBody.toString("utf8") || "{}") as Record<string, unknown>;
+            } catch {
+              sendJson(res, 400, { error: "Invalid JSON body", code: ERROR_CODES.INVALID_JSON });
+              return;
+            }
+            rawRecipe = "recipe" in payload ? payload.recipe : payload;
+          }
+
+          const outcome = await manager.applySessionRecipe(sessionId, rawRecipe);
+          sendJson(res, outcome.statusCode, outcome.body);
+          return;
+        }
+
+        // 10h. GET /api/sessions/:id/bundle.zip -> One-click deliverable ZIP archive
+        if (method === "GET" && subRoute === "bundle.zip") {
+          const built = manager.buildSessionBundleZip(sessionId);
+          if (!built.ok) {
+            sendJson(res, built.statusCode, { error: built.error, code: "SESSION_NOT_FOUND" });
+            return;
+          }
+          res.writeHead(200, {
+            "Content-Type": "application/zip",
+            "Content-Length": built.zipBuffer.length,
+            "Content-Disposition": `attachment; filename="${built.filename}"`,
+            "Cache-Control": "no-store",
+          });
+          res.end(built.zipBuffer);
+          return;
+        }
+
         // 11. GET /api/sessions/:id/deliverables -> List deliverables
         if (method === "GET" && subRoute === "deliverables") {
           const hasSession =
@@ -1322,11 +1385,13 @@ const isMainModule =
 
 if (isMainModule) {
   loadDotEnvIfPresent();
-  const port = Number(process.env.PORT || 3456);
+  const port = Number(process.env.SHEETLENS_PORT || process.env.PORT || 3456);
   const host = process.env.HOST || "127.0.0.1";
+  const sessionsDir = process.env.SHEETLENS_SESSIONS_DIR?.trim() || undefined;
   const instance = await createWebServer({
     port,
     host,
+    ...(sessionsDir ? { sessionsDir } : {}),
     provider: process.env.SHEETLENS_PROVIDER,
     modelId: process.env.SHEETLENS_MODEL,
   });

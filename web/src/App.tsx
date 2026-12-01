@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   abortSessionTurn,
+  applySessionRecipe,
   createEmptySession,
+  downloadSessionBundleZip,
+  exportSessionRecipe,
   fetchArtifactText,
   fetchHealth,
   fetchQueryProvenance,
@@ -22,10 +25,12 @@ import {
   type HealthResponse,
   type LedgerTableView,
   type PendingClarification,
+  type RecipeSchemaDriftView,
   type ReferenceStyleSummary,
   type ReportVersionRecord,
   type SessionSummary,
   type SourceCellCoord,
+  type TableRecipeView,
   type WorkbookEntry,
 } from "./lib/api";
 import { t, type UiLocale } from "./lib/i18n";
@@ -58,6 +63,8 @@ export function App() {
   const [reportVersions, setReportVersions] = useState<ReportVersionRecord[]>([]);
   const [activeReportVersion, setActiveReportVersion] = useState<number | null>(null);
   const [referenceStyle, setReferenceStyle] = useState<ReferenceStyleSummary | null>(null);
+  const [activeRecipe, setActiveRecipe] = useState<TableRecipeView | null>(null);
+  const [recipeDrift, setRecipeDrift] = useState<RecipeSchemaDriftView | null>(null);
   const [selectedReport, setSelectedReport] = useState<string | null>(null);
   const [reportHtml, setReportHtml] = useState("");
   const [activeTab, setActiveTab] = useState<RightInspectorTab>("source");
@@ -104,6 +111,8 @@ export function App() {
         setReportVersions(snap.reportVersions ?? []);
         setActiveReportVersion(snap.activeReportVersion ?? null);
         setReferenceStyle(snap.referenceStyle ?? null);
+        setActiveRecipe(snap.activeRecipe ?? null);
+        setRecipeDrift(snap.recipeDrift ?? null);
         setPendingClarification(snap.pendingClarification ?? null);
         if (snap.answerText) {
           setMessages([{ id: `snap-${sessionId}`, role: "assistant", text: snap.answerText }]);
@@ -169,6 +178,8 @@ export function App() {
       setReportVersions([]);
       setActiveReportVersion(null);
       setReferenceStyle(null);
+      setActiveRecipe(null);
+      setRecipeDrift(null);
       setSelectedReport(null);
       setReportHtml("");
       setSourceHighlight(null);
@@ -219,6 +230,28 @@ export function App() {
     const sid = await ensureSession();
     const res = await uploadReferenceStyle(sid, payload, settings.accessToken);
     setReferenceStyle(res.referenceStyle);
+  };
+
+  const handleExportRecipe = async (name?: string) => {
+    const sid = await ensureSession();
+    const res = await exportSessionRecipe(sid, name ? { name } : {}, settings.accessToken);
+    return { filename: res.filename, recipe: res.recipe };
+  };
+
+  const handleApplyRecipe = async (rawRecipe: string) => {
+    const sid = await ensureSession();
+    const res = await applySessionRecipe(sid, rawRecipe, settings.accessToken);
+    setActiveRecipe(res.recipe);
+    setRecipeDrift(res.drift);
+    if (res.preloadedPlaybooks.length > 0) {
+      setActivePlaybooks((prev) => [...new Set([...prev, ...res.preloadedPlaybooks])]);
+    }
+    return { recipe: res.recipe, drift: res.drift };
+  };
+
+  const handleDownloadBundleZip = async () => {
+    if (!activeSessionId) return;
+    await downloadSessionBundleZip(activeSessionId, settings.accessToken);
   };
 
   const handleSelectDeliverable = async (filename: string) => {
@@ -416,6 +449,8 @@ export function App() {
         activeSessionId={activeSessionId}
         workbooks={workbooks}
         referenceStyle={referenceStyle}
+        activeRecipe={activeRecipe}
+        recipeDrift={recipeDrift}
         health={health}
         settings={settings}
         uploading={uploading}
@@ -423,6 +458,8 @@ export function App() {
         onCreateSession={handleCreateSession}
         onUploadFiles={handleUploadFiles}
         onUploadReferenceStyle={handleUploadReferenceStyle}
+        onExportRecipe={handleExportRecipe}
+        onApplyRecipe={handleApplyRecipe}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -430,6 +467,8 @@ export function App() {
         messages={messages}
         pendingClarification={pendingClarification}
         streaming={streaming}
+        uploading={uploading}
+        workbooks={workbooks}
         settings={settings}
         reasoningEffort={reasoningEffort}
         verifyPolicy={verifyPolicy}
@@ -444,6 +483,8 @@ export function App() {
           setSelectionChips((prev) => prev.filter((c) => c.id !== id))
         }
         onClearSelectionChips={() => setSelectionChips([])}
+        onUploadFiles={handleUploadFiles}
+        onUploadReferenceStyle={handleUploadReferenceStyle}
         onChangeReasoningEffort={setReasoningEffort}
         onChangeVerifyPolicy={setVerifyPolicy}
         onQuickSwitchModel={(modelId) => updateSettings({ ...settings, modelId })}
@@ -459,41 +500,53 @@ export function App() {
       <section className="flex h-full w-[46%] min-w-[400px] flex-col border-l border-stone-200 bg-white">
         <nav
           aria-label="Tri-Linked Inspector Tabs"
-          className="flex items-center border-b border-stone-200 bg-stone-100/80 px-2 pt-1.5"
+          className="flex items-center justify-between border-b border-stone-200 bg-stone-100/80 px-2 pt-1.5"
         >
-          {(
-            [
-              { id: "source", label: t(locale, "tab.sourceGrid"), badge: workbooks.length },
-              { id: "derived", label: t(locale, "tab.derivedGrid"), badge: derivedCount },
-              {
-                id: "report",
-                label: t(locale, "tab.reportPreview"),
-                badge: reportVersions.length || htmlCount,
-              },
-              { id: "audit", label: t(locale, "tab.auditRisk"), badge: criticVerdicts.length },
-            ] as const
-          ).map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center gap-1.5 rounded-t-lg border-x border-t px-3 py-2 text-xs font-medium transition ${
-                  active
-                    ? "border-stone-200 bg-white text-stone-900"
-                    : "border-transparent text-stone-500 hover:text-stone-800"
-                }`}
-              >
-                <span>{tab.label}</span>
-                {tab.badge > 0 && (
-                  <span className="rounded-full bg-stone-200 px-1.5 py-0.5 text-[10px] font-semibold text-stone-700">
-                    {tab.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+          <div className="flex items-center">
+            {(
+              [
+                { id: "source", label: t(locale, "tab.sourceGrid"), badge: workbooks.length },
+                { id: "derived", label: t(locale, "tab.derivedGrid"), badge: derivedCount },
+                {
+                  id: "report",
+                  label: t(locale, "tab.reportPreview"),
+                  badge: reportVersions.length || htmlCount,
+                },
+                { id: "audit", label: t(locale, "tab.auditRisk"), badge: criticVerdicts.length },
+              ] as const
+            ).map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex items-center gap-1.5 rounded-t-lg border-x border-t px-3 py-2 text-xs font-medium transition ${
+                    active
+                      ? "border-stone-200 bg-white text-stone-900"
+                      : "border-transparent text-stone-500 hover:text-stone-800"
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  {tab.badge > 0 && (
+                    <span className="rounded-full bg-stone-200 px-1.5 py-0.5 text-[10px] font-semibold text-stone-700">
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          {activeSessionId && (
+            <button
+              type="button"
+              onClick={() => void handleDownloadBundleZip()}
+              title={t(locale, "audit.downloadBundleZip")}
+              className="mb-1 rounded-md border border-stone-300 bg-white px-2 py-1 text-[11px] font-medium text-stone-700 hover:bg-stone-50"
+            >
+              📦 .zip
+            </button>
+          )}
         </nav>
 
         <div className="min-h-0 flex-1 overflow-hidden">
@@ -549,6 +602,7 @@ export function App() {
               criticVerdicts={criticVerdicts}
               locale={locale}
               onJumpQuery={(qid) => void handleJumpQuery(qid)}
+              onDownloadBundleZip={handleDownloadBundleZip}
             />
           )}
         </div>

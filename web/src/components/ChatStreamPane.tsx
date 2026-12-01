@@ -1,9 +1,14 @@
-import React, { useMemo, useState } from "react";
-import type { ByokSettings, PendingClarification } from "../lib/api";
+import React, { useMemo, useRef, useState } from "react";
+import type { ByokSettings, PendingClarification, WorkbookEntry } from "../lib/api";
 import { t, toggleLocale, type UiLocale } from "../lib/i18n";
 import { getPresetById } from "../lib/settings-store";
 import {
+  PLAYBOOK_SCENARIOS,
+  applyPlaybookScenarioScaffold,
+  buildAtMentionCandidates,
   buildPromptWithSelections,
+  detectActiveAtMention,
+  insertAtMentionToken,
   type GridSelectionChip,
 } from "../lib/workbench-state";
 
@@ -14,18 +19,12 @@ export interface ChatTimelineItem {
   meta?: string;
 }
 
-const PLAYBOOK_CHIPS: Array<{ id: string; zh: string; en: string }> = [
-  { id: "dirty-table-audit", zh: "脏表体检", en: "Dirty Audit" },
-  { id: "multi-table-consolidate", zh: "多表汇总", en: "Consolidate" },
-  { id: "reconciliation-check", zh: "四桶对账", en: "Reconcile" },
-  { id: "excel-craft-builder", zh: "公式建表", en: "Excel Craft" },
-  { id: "executive-report-design", zh: "管理层报告", en: "Exec Report" },
-];
-
 interface ChatStreamPaneProps {
   messages: ChatTimelineItem[];
   pendingClarification: PendingClarification | null;
   streaming: boolean;
+  uploading: boolean;
+  workbooks: WorkbookEntry[];
   settings: ByokSettings;
   reasoningEffort: string;
   verifyPolicy: string;
@@ -34,6 +33,12 @@ interface ChatStreamPaneProps {
   onTogglePlaybook: (id: string) => void;
   onRemoveSelectionChip: (id: string) => void;
   onClearSelectionChips: () => void;
+  onUploadFiles: (files: FileList | File[]) => void;
+  onUploadReferenceStyle: (payload: {
+    kind: "html" | "text" | "screenshot_description";
+    content: string;
+    label?: string;
+  }) => Promise<void>;
   onChangeReasoningEffort: (v: string) => void;
   onChangeVerifyPolicy: (v: string) => void;
   onQuickSwitchModel: (modelId: string) => void;
@@ -74,6 +79,8 @@ export function ChatStreamPane({
   messages,
   pendingClarification,
   streaming,
+  uploading,
+  workbooks,
   settings,
   reasoningEffort,
   verifyPolicy,
@@ -82,6 +89,8 @@ export function ChatStreamPane({
   onTogglePlaybook,
   onRemoveSelectionChip,
   onClearSelectionChips,
+  onUploadFiles,
+  onUploadReferenceStyle,
   onChangeReasoningEffort,
   onChangeVerifyPolicy,
   onQuickSwitchModel,
@@ -93,11 +102,27 @@ export function ChatStreamPane({
   onAbort,
 }: ChatStreamPaneProps) {
   const [input, setInput] = useState("");
+  const [cursorPos, setCursorPos] = useState(0);
+  const [atPickerForced, setAtPickerForced] = useState(false);
+  const [atSelectedIndex, setAtSelectedIndex] = useState(0);
+  const [quickInsertOpen, setQuickInsertOpen] = useState(false);
+  const [refStyleMode, setRefStyleMode] = useState<"text" | "html" | "screenshot_description">("text");
+  const [refStyleText, setRefStyleText] = useState("");
+  const [refStyleBusy, setRefStyleBusy] = useState(false);
   const [selectedOption, setSelectedOption] = useState("");
   const [clarifyNote, setClarifyNote] = useState("");
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   const locale: UiLocale = settings.locale;
   const preset = getPresetById(settings.provider);
+
+  const activeAt = useMemo(() => detectActiveAtMention(input, cursorPos), [input, cursorPos]);
+  const atPickerOpen = (Boolean(activeAt) || atPickerForced) && workbooks.length > 0;
+  const atCandidates = useMemo(
+    () => buildAtMentionCandidates(workbooks, activeAt ? activeAt.query : ""),
+    [workbooks, activeAt],
+  );
+  const clampedAtIndex = atCandidates.length > 0 ? Math.min(atSelectedIndex, atCandidates.length - 1) : 0;
 
   const modelChoices = useMemo(() => {
     const list = new Set<string>(preset.suggestedModels);
@@ -107,12 +132,80 @@ export function ChatStreamPane({
     return [...list];
   }, [preset.suggestedModels, settings.modelId]);
 
+  const handleInsertAtCandidate = (token: string) => {
+    const pos = inputRef.current?.selectionStart ?? cursorPos;
+    const { nextText, nextCursor } = insertAtMentionToken(input, pos, token);
+    setInput(nextText);
+    setCursorPos(nextCursor);
+    setAtPickerForced(false);
+    setAtSelectedIndex(0);
+    requestAnimationFrame(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+        inputRef.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
+
+  const handleQuickRefFile = async (file: File) => {
+    setRefStyleBusy(true);
+    try {
+      const content = await file.text();
+      const lower = file.name.toLowerCase();
+      const kind = lower.endsWith(".html") || lower.endsWith(".htm") ? "html" : "text";
+      await onUploadReferenceStyle({ kind, content, label: file.name });
+      setQuickInsertOpen(false);
+    } catch (err) {
+      console.warn("[SheetLens UI] Failed to upload reference style from composer:", err);
+    } finally {
+      setRefStyleBusy(false);
+    }
+  };
+
+  const handleQuickRefSubmit = async () => {
+    if (!refStyleText.trim()) return;
+    setRefStyleBusy(true);
+    try {
+      const kind =
+        refStyleMode === "text" && /<html|<style|<div|<head/i.test(refStyleText)
+          ? "html"
+          : refStyleMode;
+      await onUploadReferenceStyle({
+        kind,
+        content: refStyleText.trim(),
+        label:
+          kind === "html"
+            ? "composer-ref.html"
+            : kind === "screenshot_description"
+              ? "screenshot-style.txt"
+              : "style-notes.txt",
+      });
+      setRefStyleText("");
+      setQuickInsertOpen(false);
+    } catch (err) {
+      console.warn("[SheetLens UI] Failed to submit reference style from composer:", err);
+    } finally {
+      setRefStyleBusy(false);
+    }
+  };
+
+  const handlePlaybookChipClick = (scenarioId: string) => {
+    const willActivate = !activePlaybooks.includes(scenarioId);
+    onTogglePlaybook(scenarioId);
+    if (willActivate) {
+      setInput((prev) => applyPlaybookScenarioScaffold(prev, scenarioId, locale));
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (streaming) return;
     const finalPrompt = buildPromptWithSelections(input, selectionChips);
     if (!finalPrompt) return;
     setInput("");
+    setCursorPos(0);
+    setAtPickerForced(false);
     onClearSelectionChips();
     onSendMessage(finalPrompt);
   };
@@ -257,23 +350,24 @@ export function ChatStreamPane({
       </div>
 
       {/* Composer */}
-      <form onSubmit={handleSubmit} className="border-t border-stone-200 bg-white p-3">
-        {/* Domain Playbook Scenario Chips */}
+      <form onSubmit={handleSubmit} className="relative border-t border-stone-200 bg-white p-3">
+        {/* Domain Playbook Scenario Chips (5 built-in scenarios) */}
         <div className="mb-2 flex flex-wrap items-center gap-1.5">
-          {PLAYBOOK_CHIPS.map((pb) => {
+          {PLAYBOOK_SCENARIOS.map((pb) => {
             const active = activePlaybooks.includes(pb.id);
             return (
               <button
                 key={pb.id}
                 type="button"
-                onClick={() => onTogglePlaybook(pb.id)}
+                onClick={() => handlePlaybookChipClick(pb.id)}
+                title={locale === "zh" ? pb.zhScaffold : pb.enScaffold}
                 className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
                   active
                     ? "border-stone-900 bg-stone-900 text-white"
                     : "border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100"
                 }`}
               >
-                {locale === "zh" ? pb.zh : pb.en}
+                {locale === "zh" ? pb.zhLabel : pb.enLabel}
               </button>
             );
           })}
@@ -305,12 +399,196 @@ export function ChatStreamPane({
           </div>
         )}
 
-        {/* Input + Send */}
-        <div className="flex items-center gap-2">
+        {/* Quick-Insert Popover (+): Multi-file Upload & Reference Style */}
+        {quickInsertOpen && (
+          <div className="absolute bottom-full left-3 z-20 mb-1.5 w-80 rounded-xl border border-stone-200 bg-white p-3 text-xs shadow-lg">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="font-semibold text-stone-800">{t(locale, "composer.quickInsert")}</span>
+              <button
+                type="button"
+                onClick={() => setQuickInsertOpen(false)}
+                className="rounded px-1.5 py-0.5 text-stone-500 hover:bg-stone-100"
+              >
+                ×
+              </button>
+            </div>
+            <label className="mb-2.5 flex cursor-pointer items-center justify-between rounded-lg border border-dashed border-stone-300 bg-stone-50 px-3 py-2 text-[11px] font-medium text-stone-700 hover:bg-stone-100">
+              <span>{uploading ? t(locale, "nav.uploading") : `📎 ${t(locale, "composer.uploadWorkbooks")}`}</span>
+              <input
+                type="file"
+                multiple
+                accept=".xlsx,.xlsm,.csv"
+                disabled={uploading}
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    onUploadFiles(e.target.files);
+                    e.target.value = "";
+                    setQuickInsertOpen(false);
+                  }
+                }}
+              />
+            </label>
+
+            <div className="space-y-1.5 rounded-lg border border-stone-200 bg-stone-50/70 p-2">
+              <div className="flex items-center justify-between text-[11px] font-medium text-stone-700">
+                <span>🎨 {t(locale, "composer.uploadRefStyle")}</span>
+                <select
+                  value={refStyleMode}
+                  onChange={(e) =>
+                    setRefStyleMode(e.target.value as "text" | "html" | "screenshot_description")
+                  }
+                  className="rounded border border-stone-300 bg-white px-1 py-0.5 text-[10px]"
+                >
+                  <option value="text">Text</option>
+                  <option value="html">HTML</option>
+                  <option value="screenshot_description">Screenshot Desc</option>
+                </select>
+              </div>
+              <label className="block cursor-pointer rounded border border-stone-300 bg-white px-2 py-1 text-center text-[10px] text-stone-600 hover:bg-stone-100">
+                {refStyleBusy ? "Distilling..." : locale === "zh" ? "选择 .html / .txt 风格文件" : "Choose .html / .txt file"}
+                <input
+                  type="file"
+                  accept=".html,.htm,.txt,.md"
+                  disabled={refStyleBusy}
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleQuickRefFile(f);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+              <textarea
+                rows={2}
+                value={refStyleText}
+                onChange={(e) => setRefStyleText(e.target.value)}
+                placeholder={
+                  locale === "zh"
+                    ? "或粘贴参考 HTML / 截图风格描述..."
+                    : "Or paste HTML / screenshot style description..."
+                }
+                className="w-full rounded border border-stone-300 bg-white p-1.5 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={refStyleBusy || !refStyleText.trim()}
+                onClick={() => void handleQuickRefSubmit()}
+                className="w-full rounded bg-stone-900 py-1 text-[11px] font-medium text-white hover:bg-stone-700 disabled:opacity-40"
+              >
+                {locale === "zh" ? "提取 5-Token 风格" : "Distill 5-Token Style"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Lightweight @ Picker Popover (@workbook & @sheet tokens only) */}
+        {atPickerOpen && (
+          <div
+            role="listbox"
+            aria-label="Workbook and Sheet Mention Picker"
+            className="absolute bottom-full left-12 right-20 z-20 mb-1.5 max-h-52 overflow-y-auto rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg"
+          >
+            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+              {locale === "zh"
+                ? "引用工作簿 / 工作表（精确单元格请在右侧源表框选）"
+                : "Insert @workbook / @sheet (select exact cells in Source Grid)"}
+            </div>
+            {atCandidates.length === 0 ? (
+              <div className="px-2 py-2 text-xs text-stone-400">
+                {locale === "zh" ? "无匹配的工作簿或工作表" : "No matching workbook or sheet"}
+              </div>
+            ) : (
+              atCandidates.map((cand, idx) => {
+                const selected = idx === clampedAtIndex;
+                return (
+                  <button
+                    key={cand.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleInsertAtCandidate(cand.token);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                      selected ? "bg-stone-900 text-white" : "text-stone-800 hover:bg-stone-100"
+                    }`}
+                  >
+                    <span className="truncate font-mono font-medium">{cand.label}</span>
+                    <span
+                      className={`ml-2 shrink-0 text-[10px] ${
+                        selected ? "text-stone-300" : "text-stone-400"
+                      }`}
+                    >
+                      {cand.kind === "workbook" ? "workbook" : "sheet"} · {cand.detail}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* Quick-Insert (+), @ Picker Trigger, Input + Send */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-label="Quick Insert"
+            title={t(locale, "composer.quickInsert")}
+            onClick={() => {
+              setQuickInsertOpen((v) => !v);
+              setAtPickerForced(false);
+            }}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-stone-300 bg-stone-50 text-base font-medium text-stone-700 hover:bg-stone-100"
+          >
+            +
+          </button>
+          <button
+            type="button"
+            aria-label="Insert @workbook or @sheet"
+            title={t(locale, "composer.atMentionHint")}
+            disabled={workbooks.length === 0}
+            onClick={() => {
+              setQuickInsertOpen(false);
+              setAtPickerForced((v) => !v);
+              setAtSelectedIndex(0);
+              requestAnimationFrame(() => inputRef.current?.focus());
+            }}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-stone-300 bg-stone-50 font-mono text-xs font-semibold text-stone-700 hover:bg-stone-100 disabled:opacity-40"
+          >
+            @
+          </button>
           <input
+            ref={inputRef}
             type="text"
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              setInput(e.target.value);
+              setCursorPos(e.target.selectionStart ?? e.target.value.length);
+              setAtSelectedIndex(0);
+              if (atPickerForced && !detectActiveAtMention(e.target.value, e.target.selectionStart ?? e.target.value.length)) {
+                setAtPickerForced(false);
+              }
+            }}
+            onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? input.length)}
+            onKeyUp={(e) => setCursorPos(e.currentTarget.selectionStart ?? input.length)}
+            onKeyDown={(e) => {
+              if (!atPickerOpen || atCandidates.length === 0) return;
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setAtSelectedIndex((i) => (i + 1) % atCandidates.length);
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setAtSelectedIndex((i) => (i - 1 + atCandidates.length) % atCandidates.length);
+              } else if (e.key === "Enter" || e.key === "Tab") {
+                e.preventDefault();
+                handleInsertAtCandidate(atCandidates[clampedAtIndex].token);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setAtPickerForced(false);
+              }
+            }}
             placeholder={t(locale, "composer.placeholder")}
             className="flex-1 rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-stone-500 focus:outline-none"
           />

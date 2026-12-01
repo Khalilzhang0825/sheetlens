@@ -2,8 +2,10 @@ import React, { useState } from "react";
 import type {
   ByokSettings,
   HealthResponse,
+  RecipeSchemaDriftView,
   ReferenceStyleSummary,
   SessionSummary,
+  TableRecipeView,
   WorkbookEntry,
 } from "../lib/api";
 import { t, type UiLocale } from "../lib/i18n";
@@ -13,6 +15,8 @@ interface ThreadSidebarProps {
   activeSessionId: string | null;
   workbooks: WorkbookEntry[];
   referenceStyle: ReferenceStyleSummary | null;
+  activeRecipe: TableRecipeView | null;
+  recipeDrift: RecipeSchemaDriftView | null;
   health: HealthResponse | null;
   settings: ByokSettings;
   uploading: boolean;
@@ -24,6 +28,8 @@ interface ThreadSidebarProps {
     content: string;
     label?: string;
   }) => Promise<void>;
+  onExportRecipe: (name?: string) => Promise<{ filename: string; recipe: TableRecipeView }>;
+  onApplyRecipe: (rawRecipe: string) => Promise<{ recipe: TableRecipeView; drift: RecipeSchemaDriftView }>;
   onOpenSettings: () => void;
 }
 
@@ -32,6 +38,8 @@ export function ThreadSidebar({
   activeSessionId,
   workbooks,
   referenceStyle,
+  activeRecipe,
+  recipeDrift,
   health,
   settings,
   uploading,
@@ -39,13 +47,71 @@ export function ThreadSidebar({
   onCreateSession,
   onUploadFiles,
   onUploadReferenceStyle,
+  onExportRecipe,
+  onApplyRecipe,
   onOpenSettings,
 }: ThreadSidebarProps) {
   const [dragOver, setDragOver] = useState(false);
   const [showRefDrawer, setShowRefDrawer] = useState(false);
   const [refText, setRefText] = useState("");
   const [savingRef, setSavingRef] = useState(false);
+  const [showRecipeDrawer, setShowRecipeDrawer] = useState(false);
+  const [recipePasteText, setRecipePasteText] = useState("");
+  const [recipeBusy, setRecipeBusy] = useState(false);
+  const [recipeError, setRecipeError] = useState<string | null>(null);
+  const [recipeNotice, setRecipeNotice] = useState<string | null>(null);
   const locale: UiLocale = settings.locale;
+
+  const handleSaveRecipe = async () => {
+    setRecipeBusy(true);
+    setRecipeError(null);
+    setRecipeNotice(null);
+    try {
+      const { filename, recipe } = await onExportRecipe();
+      const blob = new Blob([JSON.stringify(recipe, null, 2) + "\n"], {
+        type: "application/json;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      try {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      setRecipeNotice(locale === "zh" ? `已导出 ${filename}` : `Exported ${filename}`);
+    } catch (err) {
+      console.warn("[SheetLens UI] Failed to export Table Recipe:", err);
+      setRecipeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRecipeBusy(false);
+    }
+  };
+
+  const handleApplyRecipeRaw = async (raw: string) => {
+    if (!raw.trim()) return;
+    setRecipeBusy(true);
+    setRecipeError(null);
+    setRecipeNotice(null);
+    try {
+      const res = await onApplyRecipe(raw.trim());
+      setRecipePasteText("");
+      setShowRecipeDrawer(false);
+      setRecipeNotice(
+        locale === "zh"
+          ? `已套用模板「${res.recipe.name}」`
+          : `Applied recipe "${res.recipe.name}"`,
+      );
+    } catch (err) {
+      console.warn("[SheetLens UI] Failed to export Table Recipe:", err);
+      setRecipeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRecipeBusy(false);
+    }
+  };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -243,6 +309,161 @@ export function ThreadSidebar({
               className="w-full rounded bg-stone-900 py-1 text-[11px] font-medium text-white hover:bg-stone-700 disabled:opacity-40"
             >
               {locale === "zh" ? "提取 5-Token 视觉风格" : "Distill 5-Token Style"}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Periodic Table Recipe (Save / Apply + Upfront Schema-Drift Inspection) */}
+      <div className="border-b border-stone-200 p-3">
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+            {t(locale, "nav.recipeTitle")}
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={recipeBusy || !activeSessionId}
+              onClick={() => void handleSaveRecipe()}
+              className="rounded border border-stone-300 px-1.5 py-0.5 text-[10px] font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-40"
+              title={t(locale, "nav.saveRecipe")}
+            >
+              {locale === "zh" ? "保存模板" : "Save"}
+            </button>
+            <button
+              type="button"
+              disabled={recipeBusy}
+              onClick={() => {
+                setShowRecipeDrawer((v) => !v);
+                setRecipeError(null);
+              }}
+              className="rounded bg-stone-900 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-stone-700 disabled:opacity-40"
+            >
+              {showRecipeDrawer ? "×" : locale === "zh" ? "套用模板" : "Apply"}
+            </button>
+          </div>
+        </div>
+
+        {recipeNotice && (
+          <div className="mt-1.5 rounded bg-emerald-50 px-2 py-1 text-[10px] text-emerald-800">
+            {recipeNotice}
+          </div>
+        )}
+        {recipeError && (
+          <div className="mt-1.5 rounded bg-rose-50 px-2 py-1 text-[10px] text-rose-800">
+            {recipeError}
+          </div>
+        )}
+
+        {activeRecipe && (
+          <div className="mt-2 rounded-md border border-stone-200 bg-stone-50 p-2 text-[10px]">
+            <div className="flex items-center justify-between gap-1">
+              <span className="truncate font-semibold text-stone-800">
+                📋 {activeRecipe.name}
+              </span>
+              {recipeDrift && (
+                <span
+                  className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                    recipeDrift.severity === "breaking"
+                      ? "bg-rose-200 text-rose-900"
+                      : recipeDrift.severity === "warn"
+                        ? "bg-amber-200 text-amber-900"
+                        : "bg-emerald-100 text-emerald-800"
+                  }`}
+                >
+                  {recipeDrift.severity}
+                </span>
+              )}
+            </div>
+
+            {recipeDrift && (
+              <div className="mt-1.5 space-y-1">
+                <div
+                  className={`text-[10px] font-medium ${
+                    recipeDrift.severity === "breaking"
+                      ? "text-rose-800"
+                      : recipeDrift.severity === "warn"
+                        ? "text-amber-800"
+                        : "text-emerald-700"
+                  }`}
+                >
+                  {recipeDrift.severity === "breaking"
+                    ? t(locale, "nav.recipeDriftBreaking")
+                    : recipeDrift.severity === "warn"
+                      ? t(locale, "nav.recipeDriftWarn")
+                      : t(locale, "nav.recipeNoDrift")}
+                </div>
+                {recipeDrift.has_drift && (
+                  <ul className="max-h-24 space-y-0.5 overflow-y-auto rounded bg-white p-1.5 text-[10px] text-stone-700 ring-1 ring-stone-200">
+                    {recipeDrift.missing_sheets.map((m, i) => (
+                      <li key={`ms-${i}`} className="text-rose-700">
+                        • [Missing Sheet] {m.workbook_id}!{m.sheet}
+                      </li>
+                    ))}
+                    {recipeDrift.removed_columns.map((c, i) => (
+                      <li key={`rc-${i}`} className="text-rose-700">
+                        • [Removed] {c.sheet}.{c.column}
+                      </li>
+                    ))}
+                    {recipeDrift.suspected_renamed_columns.map((r, i) => (
+                      <li key={`rn-${i}`} className="text-amber-800">
+                        • [Renamed?] {r.sheet}: {r.from} → {r.to}
+                      </li>
+                    ))}
+                    {recipeDrift.added_columns.map((c, i) => (
+                      <li key={`ac-${i}`} className="text-sky-800">
+                        • [Added] {c.sheet}.{c.column}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {showRecipeDrawer && (
+          <div className="mt-2 space-y-2 rounded-md border border-stone-200 bg-stone-50 p-2 text-[11px]">
+            <label className="block cursor-pointer rounded border border-dashed border-stone-300 bg-white px-2 py-1.5 text-center text-[10px] text-stone-600 hover:bg-stone-100">
+              {recipeBusy
+                ? locale === "zh"
+                  ? "正在检测结构漂移..."
+                  : "Checking schema drift..."
+                : locale === "zh"
+                  ? "上传 recipe.json 模板文件"
+                  : "Choose recipe.json file"}
+              <input
+                type="file"
+                accept=".json,application/json"
+                disabled={recipeBusy}
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) {
+                    void f.text().then((txt) => handleApplyRecipeRaw(txt));
+                  }
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            <textarea
+              rows={2}
+              value={recipePasteText}
+              onChange={(e) => setRecipePasteText(e.target.value)}
+              placeholder={
+                locale === "zh"
+                  ? "或粘贴 recipe.json 内容..."
+                  : "Or paste recipe.json content..."
+              }
+              className="w-full rounded border border-stone-300 bg-white p-1.5 font-mono text-[10px]"
+            />
+            <button
+              type="button"
+              disabled={recipeBusy || !recipePasteText.trim()}
+              onClick={() => void handleApplyRecipeRaw(recipePasteText)}
+              className="w-full rounded bg-stone-900 py-1 text-[11px] font-medium text-white hover:bg-stone-700 disabled:opacity-40"
+            >
+              {t(locale, "nav.applyRecipe")}
             </button>
           </div>
         )}

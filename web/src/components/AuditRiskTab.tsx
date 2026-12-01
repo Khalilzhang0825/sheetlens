@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import type {
   AuditTrailerView,
   CriticVerdictRecord,
@@ -15,6 +15,7 @@ interface AuditRiskTabProps {
   criticVerdicts: CriticVerdictRecord[];
   locale: UiLocale;
   onJumpQuery: (queryId: string) => void;
+  onDownloadBundleZip: () => Promise<void>;
 }
 
 interface RiskCard {
@@ -33,8 +34,25 @@ export function AuditRiskTab({
   criticVerdicts,
   locale,
   onJumpQuery,
+  onDownloadBundleZip,
 }: AuditRiskTabProps) {
+  const [bundling, setBundling] = useState(false);
+  const [bundleError, setBundleError] = useState<string | null>(null);
   const latestCritic = criticVerdicts.length > 0 ? criticVerdicts[criticVerdicts.length - 1] : null;
+
+  const handleBundleClick = async () => {
+    if (!sessionId || bundling) return;
+    setBundling(true);
+    setBundleError(null);
+    try {
+      await onDownloadBundleZip();
+    } catch (err) {
+      console.warn("[SheetLens UI] Failed to download deliverable bundle.zip:", err);
+      setBundleError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBundling(false);
+    }
+  };
 
   const riskCards = useMemo<RiskCard[]>(() => {
     const cards: RiskCard[] = [];
@@ -224,11 +242,28 @@ export function AuditRiskTab({
         )}
       </section>
 
-      {/* One-Click Deliverable Downloads */}
+      {/* One-Click Deliverable Downloads & .zip Bundle */}
       <section className="rounded-xl border border-stone-200 bg-white p-3.5 shadow-2xs">
-        <h3 className="text-xs font-semibold text-stone-900">
-          {t(locale, "audit.deliverables")} ({deliverables.length})
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-stone-900">
+            {t(locale, "audit.deliverables")} ({deliverables.length})
+          </h3>
+          {sessionId && (
+            <button
+              type="button"
+              disabled={bundling}
+              onClick={() => void handleBundleClick()}
+              className="rounded-md bg-emerald-700 px-3 py-1.5 text-[11px] font-semibold text-white shadow-2xs hover:bg-emerald-800 disabled:opacity-50"
+            >
+              {bundling ? t(locale, "audit.bundling") : `📦 ${t(locale, "audit.downloadBundleZip")}`}
+            </button>
+          )}
+        </div>
+        {bundleError && (
+          <p className="mt-2 rounded bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
+            {bundleError}
+          </p>
+        )}
         {deliverables.length === 0 ? (
           <p className="mt-2 text-[11px] text-stone-400">
             {locale === "zh" ? "暂无已生成的交付文件。" : "No deliverables generated yet."}

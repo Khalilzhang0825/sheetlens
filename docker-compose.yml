@@ -1,0 +1,40 @@
+services:
+  sheetlens:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: sheetlens:v2
+    container_name: sheetlens-workbench
+    restart: unless-stopped
+    ports:
+      - "${SHEETLENS_PORT:-3000}:3000"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3000"
+      SHEETLENS_PORT: "3000"
+      SHEETLENS_SESSIONS_DIR: "/data/sessions"
+      # Optional shared access token gate for all /api/* routes (except public /api/health)
+      SHEETLENS_ACCESS_TOKEN: "${SHEETLENS_ACCESS_TOKEN:-}"
+      # Maximum upload size in MB per uploaded .xlsx/.xlsm/.csv file (default 30 MB)
+      SHEETLENS_MAX_UPLOAD_MB: "${SHEETLENS_MAX_UPLOAD_MB:-30}"
+      # Optional enterprise Domain Playbooks override directory
+      SHEETLENS_PLAYBOOKS_DIR: "${SHEETLENS_PLAYBOOKS_DIR:-}"
+      # SSRF defense: block private/link-local/metadata baseUrls by default
+      SHEETLENS_ALLOW_PRIVATE_BASE_URL: "${SHEETLENS_ALLOW_PRIVATE_BASE_URL:-false}"
+      # Optional server-side default LLM provider credentials (users can always BYOK in browser)
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      SHEETLENS_PROVIDER: "${SHEETLENS_PROVIDER:-}"
+      SHEETLENS_MODEL: "${SHEETLENS_MODEL:-}"
+    volumes:
+      - sheetlens_sessions:/data/sessions
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/health | grep -q '\"status\":\"ok\"'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  sheetlens_sessions:
