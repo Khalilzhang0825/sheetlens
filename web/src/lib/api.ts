@@ -189,6 +189,77 @@ export interface AuditTrailerView {
   critic_verdicts?: CriticVerdictRecord[];
 }
 
+export interface TableRecipeView {
+  version: string;
+  name: string;
+  description?: string;
+  created_at: string;
+  source_schemas: Array<{
+    workbook_id: string;
+    filename: string;
+    sheet_names: string[];
+    sheets: Array<{ sheet: string; columns: string[] }>;
+  }>;
+  confirmed_calibers: Array<{
+    ambiguity_type: string;
+    summary_with_findings: string;
+    selected_option_id: string | null;
+    selected_label?: string;
+    assumed: boolean;
+  }>;
+  structural_overrides: Array<{
+    workbook_id: string;
+    table_name: string;
+    sheet: string;
+  }>;
+  column_mappings: Array<{
+    workbook_id: string;
+    table_name: string;
+    sheet: string;
+    columns: Array<{ canonical_name: string; source_column?: string | null }>;
+  }>;
+  gate_policies: Array<{
+    table_id: string;
+    gate_id: string;
+    action: string;
+    reason: string;
+  }>;
+  playbooks: string[];
+  reportDesignPlan?: {
+    palette: string;
+    typography: string;
+    layout_rhythm: string;
+    chart_grammar: string;
+    tone_and_style: string;
+  };
+}
+
+export interface RecipeSchemaDriftView {
+  has_drift: boolean;
+  severity: "none" | "warn" | "breaking";
+  missing_sheets: Array<{ workbook_id: string; sheet: string }>;
+  added_columns: Array<{ workbook_id: string; sheet: string; column: string }>;
+  removed_columns: Array<{ workbook_id: string; sheet: string; column: string }>;
+  suspected_renamed_columns: Array<{
+    workbook_id: string;
+    sheet: string;
+    from: string;
+    to: string;
+    similarity: number;
+  }>;
+  items: Array<{
+    kind: string;
+    severity: "warn" | "breaking";
+    workbook_id: string;
+    sheet?: string;
+    expected?: string;
+    actual?: string;
+    similarity?: number;
+    message: string;
+  }>;
+  summary: string;
+}
+
 export interface SessionSnapshot {
   sessionId: string;
   title: string;
@@ -202,6 +273,8 @@ export interface SessionSnapshot {
   reportVersions?: ReportVersionRecord[];
   activeReportVersion?: number | null;
   referenceStyle?: ReferenceStyleSummary | null;
+  activeRecipe?: TableRecipeView | null;
+  recipeDrift?: RecipeSchemaDriftView | null;
   pendingClarification: PendingClarification | null;
   auditTrailer?: AuditTrailerView | null;
   ledger?: {
@@ -692,6 +765,83 @@ export async function uploadReferenceStyle(
     throw new Error(await extractHttpErrorMessage(res, `Reference style upload failed (HTTP ${res.status})`));
   }
   return (await res.json()) as { ok: boolean; referenceStyle: ReferenceStyleSummary };
+}
+
+export async function exportSessionRecipe(
+  sessionId: string,
+  payload: { name?: string; description?: string } = {},
+  accessToken?: string,
+): Promise<{ ok: boolean; filename: string; recipe: TableRecipeView }> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/recipe/export`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...authHeaders(accessToken),
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(await extractHttpErrorMessage(res, `Recipe export failed (HTTP ${res.status})`));
+  }
+  return (await res.json()) as { ok: boolean; filename: string; recipe: TableRecipeView };
+}
+
+export async function applySessionRecipe(
+  sessionId: string,
+  recipe: TableRecipeView | string,
+  accessToken?: string,
+): Promise<{
+  ok: boolean;
+  applied: boolean;
+  recipe: TableRecipeView;
+  drift: RecipeSchemaDriftView;
+  preloadedPlaybooks: string[];
+}> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/recipe/apply`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...authHeaders(accessToken),
+    },
+    body: JSON.stringify({ recipe }),
+  });
+  if (!res.ok) {
+    throw new Error(await extractHttpErrorMessage(res, `Recipe apply failed (HTTP ${res.status})`));
+  }
+  return (await res.json()) as {
+    ok: boolean;
+    applied: boolean;
+    recipe: TableRecipeView;
+    drift: RecipeSchemaDriftView;
+    preloadedPlaybooks: string[];
+  };
+}
+
+export async function downloadSessionBundleZip(
+  sessionId: string,
+  accessToken?: string,
+): Promise<{ filename: string }> {
+  const url = `/api/sessions/${encodeURIComponent(sessionId)}/bundle.zip`;
+  const res = await fetch(url, { headers: authHeaders(accessToken) });
+  if (!res.ok) {
+    throw new Error(await extractHttpErrorMessage(res, `Bundle download failed (HTTP ${res.status})`));
+  }
+  const blob = await res.blob();
+  const cd = res.headers.get("content-disposition") ?? "";
+  const match = cd.match(/filename="([^"]+)"/i);
+  const filename = match?.[1] || `sheetlens-bundle-${sessionId}.zip`;
+  const objUrl = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    URL.revokeObjectURL(objUrl);
+  }
+  return { filename };
 }
 
 export async function submitClarification(

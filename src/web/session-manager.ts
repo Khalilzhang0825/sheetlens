@@ -29,7 +29,14 @@ import {
   distillReferenceStyle,
   type ReferenceStyleInput,
 } from "../runtime/report-bundle.js";
+import {
+  exportTableRecipe,
+  parseTableRecipe,
+  type RecipeSchemaDriftReport,
+  type TableRecipe,
+} from "../runtime/recipe.js";
 import { ReportVersionStore } from "../runtime/report-versions.js";
+import { buildDeliverableBundleZip } from "./bundle-zip.js";
 import {
   normalizeLocale,
   presentCriticVerdict,
@@ -2133,6 +2140,174 @@ export class WebSessionManager {
   }
 
   /**
+   * Exports a portable `TableRecipe` (`recipe.json`) capturing confirmed calibers,
+   * structural overrides, column mappings, gate policies, playbooks, and 5-token design plan.
+   */
+  exportSessionRecipe(
+    sessionId: string,
+    options: { name?: string; description?: string } = {},
+  ): { statusCode: number; body: Record<string, unknown> } {
+    const sanitizeRecipeFilename = (name: string): string => {
+      const slug = name
+        .trim()
+        .replace(/[^A-Za-z0-9._\-\u4e00-\u9fa5]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+      return `${slug || `sheetlens_${sessionId.slice(0, 8)}`}.recipe.json`;
+    };
+
+    const session = this.sessions.get(sessionId);
+    if (session) {
+      const recipe: TableRecipe = session.runtime.exportRecipe({
+        ...(options.name ? { name: options.name } : {}),
+        ...(options.description ? { description: options.description } : {}),
+      });
+      session.lastActiveAt = Date.now();
+      return {
+        statusCode: 200,
+        body: {
+          ok: true,
+          sessionId: session.sessionId,
+          filename: sanitizeRecipeFilename(recipe.name),
+          recipe,
+        },
+      };
+    }
+
+    try {
+      const bundle = this.sessionStore.loadSession(sessionId);
+      if (!bundle || !bundle.ledger) {
+        return { statusCode: 404, body: { error: "Session not found", code: "SESSION_NOT_FOUND" } };
+      }
+      const recipe: TableRecipe = exportTableRecipe({
+        ledger: bundle.ledger,
+        ...(options.name ? { name: options.name } : {}),
+        ...(options.description ? { description: options.description } : {}),
+      });
+      return {
+        statusCode: 200,
+        body: {
+          ok: true,
+          sessionId,
+          filename: sanitizeRecipeFilename(recipe.name),
+          recipe,
+        },
+      };
+    } catch {
+      return { statusCode: 404, body: { error: "Session not found", code: "SESSION_NOT_FOUND" } };
+    }
+  }
+
+  /**
+   * Validates and applies a `TableRecipe` to the active session, running deterministic
+   * schema-drift detection against currently loaded workbooks before execution.
+   */
+  async applySessionRecipe(
+    sessionId: string,
+    rawRecipe: unknown,
+  ): Promise<{ statusCode: number; body: Record<string, unknown> }> {
+    const session = await this.ensureActiveSession(sessionId);
+    if (!session) {
+      return { statusCode: 404, body: { error: "Session not found", code: "SESSION_NOT_FOUND" } };
+    }
+
+    let parsed: TableRecipe;
+    try {
+      parsed = parseTableRecipe(rawRecipe);
+    } catch (err) {
+      return {
+        statusCode: 400,
+        body: {
+          error: err instanceof Error ? err.message : String(err),
+          code: ERROR_CODES.INVALID_PARAMS,
+        },
+      };
+    }
+
+    const applied = await session.runtime.applyRecipe(parsed);
+    const drift: RecipeSchemaDriftReport = applied.driftReport;
+    session.lastActiveAt = Date.now();
+    session.emitEvent("recipe_applied", {
+      sessionId: session.sessionId,
+      recipeName: applied.recipe.name,
+      drift,
+      preloadedPlaybooks: applied.preloadedPlaybooks,
+    });
+
+    return {
+      statusCode: 200,
+      body: {
+        ok: true,
+        applied: true,
+        sessionId: session.sessionId,
+        recipe: applied.recipe,
+        drift,
+        preloadedPlaybooks: applied.preloadedPlaybooks,
+      },
+    };
+  }
+
+  /**
+   * Builds a one-click `.zip` deliverable bundle combining verified Derived Workbook(s),
+   * latest active offline Evidence Report HTML, AUDIT_AND_RECONCILIATION_SUMMARY.md,
+   * and optional portable `recipe.json`.
+   */
+  buildSessionBundleZip(
+    sessionId: string,
+  ):
+    | { ok: true; filename: string; zipBuffer: Buffer; includedFiles: string[] }
+    | { ok: false; statusCode: number; error: string } {
+    const session = this.sessions.get(sessionId);
+    if (session) {
+      const ledger = session.runtime.ledger;
+      const workbooks =
+        session.workbooks.length > 0 ? session.workbooks : ledger.listWorkbooks();
+      const auditTrailer = session.result?.auditTrailer ?? session.runtime.buildAuditTrailer();
+      const hasRecipeData =
+        ledger.activeTables.size > 0 ||
+        ledger.clarifications.length > 0 ||
+        Boolean(ledger.lastReportDesignPlan) ||
+        Boolean(session.runtime.getActiveRecipe());
+      const recipe = hasRecipeData ? session.runtime.exportRecipe() : null;
+      const built = buildDeliverableBundleZip({
+        sessionId: session.sessionId,
+        title: session.title,
+        sessionDir: session.sessionDir,
+        workbooks,
+        ledger,
+        auditTrailer,
+        recipe,
+      });
+      session.lastActiveAt = Date.now();
+      return { ok: true, ...built };
+    }
+
+    try {
+      const bundle = this.sessionStore.loadSession(sessionId);
+      if (!bundle) {
+        return { ok: false, statusCode: 404, error: "Session not found" };
+      }
+      const ledger = bundle.ledger;
+      const workbooks = ledger ? ledger.listWorkbooks() : [];
+      const auditTrailer = ledger ? ledger.buildMechanicalAuditTrailer() : null;
+      const built = buildDeliverableBundleZip({
+        sessionId: bundle.sessionId,
+        title: bundle.meta?.title ?? bundle.meta?.workbookName ?? bundle.sessionId,
+        sessionDir: bundle.sessionDir,
+        workbooks,
+        ledger,
+        auditTrailer,
+      });
+      return { ok: true, ...built };
+    } catch (err) {
+      console.warn(
+        `[SheetLens] Failed to build bundle.zip for session '${sessionId}':`,
+        err instanceof Error ? err.message : String(err),
+      );
+      return { ok: false, statusCode: 404, error: "Session not found" };
+    }
+  }
+
+  /**
    * Resolves full Cell Provenance for a query (`q_01`, ...) so the Source Grid can immediately
    * switch workbooks/sheets and color-code participating rows, excluded subtotals, and hidden rows.
    */
@@ -2625,6 +2800,8 @@ export class WebSessionManager {
         reportVersions: reportManifest.versions,
         activeReportVersion: reportManifest.activeVersion,
         referenceStyle: session.runtime.getReferenceStyle() ?? null,
+        activeRecipe: session.runtime.getActiveRecipe() ?? null,
+        recipeDrift: session.runtime.getAppliedRecipeDriftReport() ?? null,
         pendingClarification,
         error: session.error ?? null,
       };
