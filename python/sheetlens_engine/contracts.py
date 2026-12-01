@@ -687,6 +687,157 @@ class PostWriteGateResult(StrictModel):
     recalc_engine: Literal["libreoffice", "none"] = "none"
 
 
+class SourceCellCoord(StrictModel):
+    workbook_id: str = "wb_01"
+    sheet: str
+    row: int = Field(ge=1)
+    cell: str | None = None
+
+
+class ReconciliationSideOnlySample(StrictModel):
+    key: str
+    amount: float
+    row_count: int = Field(ge=1)
+    coords: list[SourceCellCoord] = Field(default_factory=list)
+
+
+class ReconciliationSideOnlyBucket(StrictModel):
+    count: int = 0
+    row_count: int = 0
+    total_amount: float = 0.0
+    truncated: bool = False
+    samples: list[ReconciliationSideOnlySample] = Field(default_factory=list)
+
+
+class ReconciliationValueDeltaSample(StrictModel):
+    key: str
+    left_amount: float
+    right_amount: float
+    delta: float
+    left_row_count: int = Field(default=1, ge=1)
+    right_row_count: int = Field(default=1, ge=1)
+    left_coords: list[SourceCellCoord] = Field(default_factory=list)
+    right_coords: list[SourceCellCoord] = Field(default_factory=list)
+
+
+class ReconciliationValueDeltaBucket(StrictModel):
+    count: int = 0
+    net_delta: float = 0.0
+    abs_delta: float = 0.0
+    left_amount: float = 0.0
+    right_amount: float = 0.0
+    truncated: bool = False
+    samples: list[ReconciliationValueDeltaSample] = Field(default_factory=list)
+
+
+CollisionType = Literal["format_mismatch", "duplicate_key", "normalized_multi_key"]
+
+
+class ReconciliationKeyCollisionSample(StrictModel):
+    normalized_key: str
+    collision_type: CollisionType
+    left_keys: list[str] = Field(default_factory=list)
+    right_keys: list[str] = Field(default_factory=list)
+    left_amount: float
+    right_amount: float
+    delta: float
+    left_coords: list[SourceCellCoord] = Field(default_factory=list)
+    right_coords: list[SourceCellCoord] = Field(default_factory=list)
+
+
+class ReconciliationKeyCollisionBucket(StrictModel):
+    count: int = 0
+    net_delta: float = 0.0
+    abs_delta: float = 0.0
+    left_amount: float = 0.0
+    right_amount: float = 0.0
+    truncated: bool = False
+    samples: list[ReconciliationKeyCollisionSample] = Field(default_factory=list)
+
+
+class ReconciliationBridge(StrictModel):
+    left_total: float
+    right_total: float
+    raw_difference: float
+    explained_difference: float
+    residual: float
+    closed: bool
+
+
+class ReconciliationSummaryData(StrictModel):
+    left_table: str
+    right_table: str
+    left_key: str
+    right_key: str
+    left_value: str
+    right_value: str
+    tolerance: float = 1e-2
+    left_row_count: int = 0
+    right_row_count: int = 0
+    left_distinct_keys: int = 0
+    right_distinct_keys: int = 0
+    left_total: float = 0.0
+    right_total: float = 0.0
+    raw_difference: float = 0.0
+    matched_exact_count: int = 0
+    matched_exact_amount: float = 0.0
+    pre_aggregated_keys_count: int = 0
+    left_only: ReconciliationSideOnlyBucket = Field(default_factory=ReconciliationSideOnlyBucket)
+    right_only: ReconciliationSideOnlyBucket = Field(default_factory=ReconciliationSideOnlyBucket)
+    value_delta: ReconciliationValueDeltaBucket = Field(default_factory=ReconciliationValueDeltaBucket)
+    suspected_key_collision: ReconciliationKeyCollisionBucket = Field(
+        default_factory=ReconciliationKeyCollisionBucket
+    )
+    bridge: ReconciliationBridge
+    summary: str = ""
+
+
+class ReconcileTablesParams(StrictModel):
+    left_table: str = Field(min_length=1)
+    right_table: str = Field(min_length=1)
+    left_key: str = Field(min_length=1)
+    right_key: str = Field(min_length=1)
+    left_value: str = Field(min_length=1)
+    right_value: str = Field(min_length=1)
+    tolerance: float = Field(default=1e-2, ge=0.0)
+    max_samples: int = Field(default=25, ge=1, le=200)
+
+
+class SheetDimensionDelta(StrictModel):
+    before: int = 0
+    after: int = 0
+    delta: int = 0
+
+
+class FormulaTemplateGroup(StrictModel):
+    pattern: str
+    label: str
+    count: int = Field(ge=1)
+    template: str | None = None
+    sample_formula: str | None = None
+    sample_cells: list[str] = Field(default_factory=list)
+
+
+class ChangedCellSample(StrictModel):
+    sheet: str
+    cell: str
+    change_type: Literal["added", "modified", "removed"]
+    before: JsonScalar = None
+    after: JsonScalar = None
+    formula: str | None = None
+
+
+class CaliberComparison(StrictModel):
+    label: str
+    source_value: float | None = None
+    derived_value: float | None = None
+    delta: float | None = None
+    matched: bool
+    source_ref: str | None = None
+    derived_ref: str | None = None
+    tolerance: float = 1e-2
+
+
 class WorkbookDiffStub(StrictModel):
     status: Literal["stub", "computed"] = "stub"
     base_workbook_id: str | None = None
@@ -694,9 +845,32 @@ class WorkbookDiffStub(StrictModel):
     sheets_added: list[str] = Field(default_factory=list)
     sheets_removed: list[str] = Field(default_factory=list)
     sheets_retained: list[str] = Field(default_factory=list)
+    added_sheets: list[str] = Field(default_factory=list)
+    removed_sheets: list[str] = Field(default_factory=list)
+    modified_sheets: list[str] = Field(default_factory=list)
     output_sheet_rows: dict[str, int] = Field(default_factory=dict)
+    row_deltas: dict[str, SheetDimensionDelta] = Field(default_factory=dict)
+    col_deltas: dict[str, SheetDimensionDelta] = Field(default_factory=dict)
     formula_cells_count: int = 0
+    formula_template_groups: list[FormulaTemplateGroup] = Field(default_factory=list)
+    changed_cell_samples: list[ChangedCellSample] = Field(default_factory=list)
+    changed_cells_total: int = 0
+    changed_cells_truncated: bool = False
+    caliber_comparisons: list[CaliberComparison] = Field(default_factory=list)
+    reconciliation_summary: ReconciliationSummaryData | None = None
     summary: str = ""
+
+
+WorkbookDiffData = WorkbookDiffStub
+
+
+class WorkbookDiffParams(StrictModel):
+    filename: str = Field(min_length=1, description="Deliverable .xlsx filename inside session deliverables/")
+    base_workbook_id: str | None = None
+    source_workbook_ids: list[str] | None = None
+    recompute: bool = False
+    max_cell_samples: int = Field(default=50, ge=1, le=200)
+    reconciliation: ReconcileTablesParams | None = None
 
 
 class TransformWorkbookData(StrictModel):

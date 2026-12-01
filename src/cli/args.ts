@@ -5,6 +5,7 @@ export type CliMode = "interactive" | "eval";
 
 export interface CliOptions {
   workbookPath: string;
+  workbookPaths?: string[];
   question: string;
   outDir?: string;
   sessionsDir?: string;
@@ -15,12 +16,15 @@ export interface CliOptions {
   maxTurns: number;
   thinkingLevel?: ThinkingLevelOption;
   locale?: PresenterLocale;
+  playbooks?: string[];
+  recipePath?: string;
   traceReplay?: boolean;
   exportHtmlTrace?: string;
 }
 
 export interface CliReplOptions {
   workbookPath?: string;
+  workbookPaths?: string[];
   outDir?: string;
   sessionsDir?: string;
   verify: boolean;
@@ -30,6 +34,8 @@ export interface CliReplOptions {
   maxTurns: number;
   thinkingLevel?: ThinkingLevelOption;
   locale: PresenterLocale;
+  playbooks?: string[];
+  recipePath?: string;
   resume?: string | boolean;
   continueSession?: boolean;
   initialQuestion?: string;
@@ -94,8 +100,10 @@ export function formatCliHelp(): string {
     "  npm run cli -- [file.xlsx|file.csv] [--repl] [--resume [id]] [--continue]",
     "",
     "Options:",
-    "  -w, --workbook <path>       Input .xlsx/.xlsm/.csv workbook path",
+    "  -w, --workbook <path>       Input .xlsx/.xlsm/.csv workbook path (repeatable or comma-separated)",
     "  -q, --question <text>       Investigation or analytical question (omit for interactive REPL)",
+    "      --playbook <name>       Preload a Domain Playbook by name (repeatable or comma-separated)",
+    "      --recipe <path>         Load a portable Table Recipe (recipe.json) with schema-drift detection",
     "  -o, --out, --output-dir <d> Session & deliverables output directory",
     "      --sessions-dir <dir>    Persistent sessions root directory (default: .sheetlens/sessions)",
     "      --repl                  Start interactive multi-turn CLI REPL",
@@ -122,8 +130,25 @@ function readNextValue(argv: string[], index: number, flag: string): string {
   return next;
 }
 
+function pushCommaSeparated(target: string[], raw: string, flag: string, deduplicate = false): void {
+  const parts = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (parts.length === 0) {
+    throw new CliUsageError(`Missing value for flag ${flag}`);
+  }
+  for (const part of parts) {
+    if (!deduplicate || !target.includes(part)) {
+      target.push(part);
+    }
+  }
+}
+
 export function parseCliArgs(argv: string[]): ParseCliResult {
-  let workbookPath: string | undefined;
+  const workbookPaths: string[] = [];
+  const playbooks: string[] = [];
+  let recipePath: string | undefined;
   let usedWorkbookFlag = false;
   let question: string | undefined;
   let outDir: string | undefined;
@@ -217,14 +242,36 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
       continue;
     }
     if (arg === "-w" || arg === "--workbook") {
-      workbookPath = readNextValue(argv, i, arg);
+      pushCommaSeparated(workbookPaths, readNextValue(argv, i, arg), arg);
       usedWorkbookFlag = true;
       i += 1;
       continue;
     }
     if (arg.startsWith("--workbook=")) {
-      workbookPath = arg.slice("--workbook=".length);
+      pushCommaSeparated(workbookPaths, arg.slice("--workbook=".length), "--workbook");
       usedWorkbookFlag = true;
+      continue;
+    }
+    if (arg === "--playbook") {
+      pushCommaSeparated(playbooks, readNextValue(argv, i, arg), arg, true);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--playbook=")) {
+      pushCommaSeparated(playbooks, arg.slice("--playbook=".length), "--playbook", true);
+      continue;
+    }
+    if (arg === "--recipe") {
+      recipePath = readNextValue(argv, i, arg);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--recipe=")) {
+      const val = arg.slice("--recipe=".length).trim();
+      if (!val) {
+        throw new CliUsageError("Missing value for flag --recipe");
+      }
+      recipePath = val;
       continue;
     }
     if (arg === "-q" || arg === "--question") {
@@ -309,13 +356,17 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
     positionals.push(arg);
   }
 
-  if (!workbookPath && positionals.length > 0) {
-    workbookPath = positionals.shift();
+  if (workbookPaths.length === 0 && positionals.length > 0) {
+    const firstPos = positionals.shift();
+    if (firstPos) {
+      pushCommaSeparated(workbookPaths, firstPos, "workbook");
+    }
   }
   if (!question && positionals.length > 0) {
     question = positionals.join(" ");
   }
 
+  const workbookPath = workbookPaths[0];
   const hasQuestion = Boolean(question && question.trim().length > 0);
   const hasWorkbook = Boolean(workbookPath && workbookPath.trim().length > 0);
 
@@ -324,6 +375,7 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
       kind: "repl",
       options: {
         ...(hasWorkbook ? { workbookPath } : {}),
+        ...(workbookPaths.length > 1 ? { workbookPaths } : {}),
         ...(outDir ? { outDir } : {}),
         ...(sessionsDir ? { sessionsDir } : {}),
         verify,
@@ -333,6 +385,8 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
         maxTurns,
         ...(thinkingLevel ? { thinkingLevel } : {}),
         locale: locale ?? "zh-CN",
+        ...(playbooks.length > 0 ? { playbooks } : {}),
+        ...(recipePath ? { recipePath } : {}),
         ...(resume !== undefined ? { resume } : {}),
         ...(continueSession ? { continueSession: true } : {}),
         ...(hasQuestion ? { initialQuestion: question } : {}),
@@ -358,6 +412,7 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
       kind: "repl",
       options: {
         ...(hasWorkbook ? { workbookPath } : {}),
+        ...(workbookPaths.length > 1 ? { workbookPaths } : {}),
         ...(outDir ? { outDir } : {}),
         ...(sessionsDir ? { sessionsDir } : {}),
         verify,
@@ -367,6 +422,8 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
         maxTurns,
         ...(thinkingLevel ? { thinkingLevel } : {}),
         locale: locale ?? "zh-CN",
+        ...(playbooks.length > 0 ? { playbooks } : {}),
+        ...(recipePath ? { recipePath } : {}),
       },
     };
   }
@@ -379,6 +436,7 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
     kind: "run",
     options: {
       workbookPath: workbookPath!,
+      ...(workbookPaths.length > 1 ? { workbookPaths } : {}),
       question: question!,
       outDir,
       ...(sessionsDir ? { sessionsDir } : {}),
@@ -389,6 +447,8 @@ export function parseCliArgs(argv: string[]): ParseCliResult {
       maxTurns,
       ...(thinkingLevel ? { thinkingLevel } : {}),
       ...(locale ? { locale } : {}),
+      ...(playbooks.length > 0 ? { playbooks } : {}),
+      ...(recipePath ? { recipePath } : {}),
       ...(traceReplay ? { traceReplay: true } : {}),
       ...(exportHtmlTrace ? { exportHtmlTrace } : {}),
     },

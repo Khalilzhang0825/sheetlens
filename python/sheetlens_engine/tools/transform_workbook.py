@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import shutil
 from pathlib import Path
 from typing import Any, Callable
@@ -18,6 +19,7 @@ from ..contracts import (
     PostWriteGateResult,
     RuntimeContext,
     ToolEnvelope,
+    TransformExpectedCheck,
     TransformWorkbookData,
     TransformWorkbookParams,
     WorkbookDiffStub,
@@ -31,11 +33,9 @@ from ..post_write_xlsx import run_post_write_xlsx_gate
 from ..registry import tool
 from ..session import SessionContext, compute_file_sha256
 from ..transform_sandbox import run_sandboxed_transform
+from ..workbook_diff import build_workbook_diff, save_workbook_diff_sidecar
 
-WorkbookDiffBuilder = Callable[
-    [Path, WorkbookEntryInfo | None, list[str], int],
-    WorkbookDiffStub,
-]
+WorkbookDiffBuilder = Callable[..., WorkbookDiffStub]
 
 _DIFF_BUILDER: WorkbookDiffBuilder | None = None
 
@@ -133,39 +133,22 @@ def _build_workbook_diff_stub(
     base_entry: WorkbookEntryInfo | None,
     source_workbook_ids: list[str],
     formula_cells_count: int,
+    *,
+    ctx: SessionContext | None = None,
+    gate_result: PostWriteGateResult | None = None,
+    expected_checks: list[TransformExpectedCheck] | None = None,
 ) -> WorkbookDiffStub:
-    if _DIFF_BUILDER is not None:
-        return _DIFF_BUILDER(output_path, base_entry, source_workbook_ids, formula_cells_count)
-
-    wb = openpyxl.load_workbook(output_path, read_only=True, data_only=False)
-    try:
-        out_sheets = list(wb.sheetnames)
-        output_sheet_rows = {ws.title: int(ws.max_row or 0) for ws in wb.worksheets}
-    finally:
-        wb.close()
-
-    base_sheets = list(base_entry.sheet_names) if base_entry is not None else []
-    base_set = set(base_sheets)
-    out_set = set(out_sheets)
-    added = [s for s in out_sheets if s not in base_set]
-    removed = [s for s in base_sheets if s not in out_set]
-    retained = [s for s in out_sheets if s in base_set]
-
-    summary = (
-        f"Output has {len(out_sheets)} sheet(s) ({sum(output_sheet_rows.values())} total rows, "
-        f"{formula_cells_count} formula cell(s)); added={added}, retained={retained}, removed={removed}."
-    )
-    return WorkbookDiffStub(
-        status="stub",
-        base_workbook_id=base_entry.workbook_id if base_entry else None,
-        source_workbook_ids=list(source_workbook_ids),
-        sheets_added=added,
-        sheets_removed=removed,
-        sheets_retained=retained,
-        output_sheet_rows=output_sheet_rows,
-        formula_cells_count=formula_cells_count,
-        summary=summary,
-    )
+    builder = _DIFF_BUILDER or build_workbook_diff
+    sig = inspect.signature(builder)
+    accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    extra_kwargs: dict[str, Any] = {}
+    if accepts_kwargs or "ctx" in sig.parameters:
+        extra_kwargs["ctx"] = ctx
+    if accepts_kwargs or "gate_result" in sig.parameters:
+        extra_kwargs["gate_result"] = gate_result
+    if accepts_kwargs or "expected_checks" in sig.parameters:
+        extra_kwargs["expected_checks"] = expected_checks
+    return builder(output_path, base_entry, source_workbook_ids, formula_cells_count, **extra_kwargs)
 
 
 def _gate_to_envelope_items(
@@ -301,6 +284,9 @@ def transform_workbook(
             base_entry,
             source_ids,
             gate_result.formula_cells_count,
+            ctx=ctx,
+            gate_result=gate_result,
+            expected_checks=params.expected_checks,
         )
         gates_and_traps = _gate_to_envelope_items(gate_result, complex_disclosure)
 
@@ -343,6 +329,7 @@ def transform_workbook(
         tmp_dest = dest_path.with_suffix(".xlsx.tmp")
         shutil.copy2(sandbox_res.staged_output_path, tmp_dest)
         tmp_dest.replace(dest_path)
+        save_workbook_diff_sidecar(dest_path, diff_stub)
 
         data = TransformWorkbookData(
             deliverable_path=str(dest_path),

@@ -38,6 +38,7 @@ import type {
   WorkbookOverviewItem,
   WriteMode,
 } from "../contracts.js";
+import type { ReportDesignPlan } from "./report-bundle.js";
 
 export function normalizeWriteOutputKey(rawFilename: string | undefined): string {
   const raw = (rawFilename ?? "derived_workbook").trim().replace(/\\/g, "/");
@@ -93,6 +94,7 @@ export interface NormalizedTableRecord {
   gate_verdicts: GateVerdict[];
   table_traps: GateTrapItem[];
   gate_overrides: GateOverrideRecord[];
+  normalize_params?: Partial<NormalizeRegionParams>;
   toolCallId: string;
 }
 
@@ -140,6 +142,7 @@ export interface SerializedSessionLedger {
   touchedRegions: TouchedRegionHazard[];
   criticUnresolvedConflict: boolean;
   currentPlan: PlanSnapshot | null;
+  lastReportDesignPlan?: ReportDesignPlan | null;
   blockedNormalizeToolCallsByTable?: Array<[string, string[]]>;
   supersededToolCallIds?: string[];
 }
@@ -226,6 +229,7 @@ export class SessionLedger {
 
   criticUnresolvedConflict = false;
   currentPlan: PlanSnapshot | null = null;
+  lastReportDesignPlan: ReportDesignPlan | null = null;
 
   private readonly toolCallToTableVersion = new Map<string, NormalizedTableRecord>();
   private readonly blockedNormalizeToolCallsByTable = new Map<string, string[]>();
@@ -352,6 +356,9 @@ export class SessionLedger {
       touchedRegions: structuredClone(this.touchedRegions),
       criticUnresolvedConflict: this.criticUnresolvedConflict,
       currentPlan: this.currentPlan ? structuredClone(this.currentPlan) : null,
+      ...(this.lastReportDesignPlan
+        ? { lastReportDesignPlan: structuredClone(this.lastReportDesignPlan) }
+        : {}),
       blockedNormalizeToolCallsByTable: [...this.blockedNormalizeToolCallsByTable.entries()].map(
         ([k, v]) => [k, [...v]],
       ),
@@ -371,6 +378,9 @@ export class SessionLedger {
     ledger.exploreCallCount = Number(raw.exploreCallCount ?? 0);
     ledger.criticUnresolvedConflict = Boolean(raw.criticUnresolvedConflict);
     ledger.currentPlan = raw.currentPlan ? structuredClone(raw.currentPlan) : null;
+    ledger.lastReportDesignPlan = raw.lastReportDesignPlan
+      ? structuredClone(raw.lastReportDesignPlan)
+      : null;
 
     for (const tv of raw.tableVersions ?? []) {
       const copy = structuredClone(tv);
@@ -555,6 +565,21 @@ export class SessionLedger {
             gate_verdicts: data.gate_verdicts ?? [],
             table_traps: data.table_traps ?? [],
             gate_overrides: gateOverrides,
+            normalize_params: {
+              ...(params.header_rows ? { header_rows: [...params.header_rows] } : {}),
+              ...(params.unit_map ? { unit_map: { ...params.unit_map } } : {}),
+              ...(params.exclude_rows ? { exclude_rows: [...params.exclude_rows] } : {}),
+              ...(params.include_hidden_rows !== undefined
+                ? { include_hidden_rows: params.include_hidden_rows }
+                : {}),
+              ...(params.summary_row_strategy
+                ? { summary_row_strategy: params.summary_row_strategy }
+                : {}),
+              ...(params.transpose !== undefined ? { transpose: params.transpose } : {}),
+              ...(params.row_header_cols ? { row_header_cols: [...params.row_header_cols] } : {}),
+              ...(params.hierarchy_col !== undefined ? { hierarchy_col: params.hierarchy_col } : {}),
+              ...(params.unpivot ? { unpivot: structuredClone(params.unpivot) } : {}),
+            },
             toolCallId,
           };
 
@@ -666,7 +691,13 @@ export class SessionLedger {
       case "generate_report":
       case "revise_report": {
         if (envelope.status === "ok") {
-          const data = envelope.data as Partial<ExportDeliverableData> & { cancelled?: boolean };
+          const data = envelope.data as Partial<ExportDeliverableData> & {
+            cancelled?: boolean;
+            design_plan?: ReportDesignPlan;
+          };
+          if (data.design_plan) {
+            this.lastReportDesignPlan = structuredClone(data.design_plan);
+          }
           if (!data.cancelled && typeof data.artifact_path === "string" && data.artifact_path.length > 0) {
             this.deliverables.push({
               format: "html_report",

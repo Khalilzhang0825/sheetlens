@@ -1450,6 +1450,7 @@ export function createGenerateReportTool(
         truncation_detected: designerRes.truncationDetected,
         continuations_used: designerRes.continuationsUsed,
         outline_skipped_reason: outlineSkippedReason,
+        design_plan: recipeDesignPlan ?? outline.visual_direction,
         verification: designerRes.verification,
       };
 
