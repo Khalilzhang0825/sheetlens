@@ -2,7 +2,7 @@
 
 **Autonomous Non-1D Dirty-Spreadsheet Investigation & Verifiable Analysis Agent**
 
-SheetLens is an open-source autonomous spreadsheet investigation runtime built on [`@earendil-works/pi-agent-core`](https://www.npmjs.com/package/@earendil-works/pi-agent-core) and [`@earendil-works/pi-ai`](https://www.npmjs.com/package/@earendil-works/pi-ai) (TypeScript) paired with a session-scoped persistent **Python 3.12** sheet engine (`python-calamine` + sparse OOXML `iterparse` + `openpyxl` + per-session on-disk **DuckDB** + `sqlglot`).
+SheetLens is an autonomous dirty-spreadsheet investigation, reconciliation, and verifiable analysis runtime built on [`@earendil-works/pi-agent-core`](https://www.npmjs.com/package/@earendil-works/pi-agent-core) and [`@earendil-works/pi-ai`](https://www.npmjs.com/package/@earendil-works/pi-ai) (TypeScript) paired with a session-scoped persistent **Python 3.12** sheet engine (`python-calamine` + sparse OOXML `iterparse` + `openpyxl` + per-session on-disk **DuckDB** + `sqlglot`).
 
 It generalizes the **"Protocol-Level Deterministic Guardrails + Clean Baseline Ablation"** (*Boring Harness*) methodology from coding agents to enterprise data and spreadsheet analysis.
 
@@ -160,9 +160,9 @@ npm run web
 ```
 
 Open `http://127.0.0.1:3456` in your browser to:
-- Drag-and-drop any `.xlsx` or `.csv` workbook with multi-turn DuckDB session reuse, collapsible left history sidebar, and smart on-demand **Independent Critic** verification (`verifyPolicy: "smart"`).
+- Drag-and-drop any `.xlsx` or `.csv` workbook with multi-turn DuckDB session reuse, collapsible left history sidebar, and smart on-demand **Independent Critic** verification (`verifyPolicy: "smart"`, auto-fixing real numeric discrepancies silently in the background and skipping redundant re-checks on pure export turns).
 - Inspect live **Thinking Traces** and **Investigation Steps** inside bounded, auto-collapsing accordions with sticky-bottom scroll (scrolling up never fights streaming) and explicit `max_turns` one-click continuation.
-- Read plain-language structured answers with **GFM Markdown tables**, one-click **Copy Answer**, **Copy Table (TSV for Excel)**, and **Download Report (.md)** actions.
+- Read plain-language structured answers with **GFM Markdown tables**, one-click **Copy Answer**, **Copy Table (TSV for Excel)**, **Download Report (.md)**, and language-matched plain-speech **Critic Risk Cards** (*What was found / Details / Recommended action* + one-click fix for actionable risks, or calm collapsible notes for minor caveats).
 - Click `[q_01]` citation badges to jump straight to participating source rows in the multi-column read-only **Source Sheet**, inspect calculation preview tables & collapsible SQL, review 3-part plain-language **Risk Cards** (*What's risky / Business impact / Recommended action*), and preview or print-to-PDF the **100% offline editorial HTML Evidence Report** (zero-hallucination `{{q_01[0].col}}` handle binding + CJK-aware SVG charts).
 
 ### Running Tests & Typechecking
@@ -189,7 +189,7 @@ SheetLens includes a controlled **3-Arm (+ Critic) Ablation Harness** (`src/eval
 - **Arm C (`arm_c`)**: **SheetLens** (7 orthogonal primitives + 5 Verification Gates + layered traps + 3-tier provenance, `mode: "eval"`).
 - **Arm C + Critic (`arm_c_critic`)**: **SheetLens + Independent Critic (`--verify`)**.
 
-### Two Strictly Separated Evaluation Tracks
+### Three Strictly Separated Evaluation Tracks
 
 Tracks are scored and reported **strictly separately** (never blended) and bucketed by **`Clean` / `Messy` / `Open-Ended`** across 5 deterministic metrics (**Exact/Tolerance Accuracy**, **Silent Error Rate**, **Cell Provenance Accuracy**, **Ambiguity Detection F1**, and **Token/Latency Cost**):
 
@@ -208,6 +208,9 @@ Tracks are scored and reported **strictly separately** (never blended) and bucke
    .venv/bin/python eval/mimotable/fetch_mimotable.py
    .venv/bin/pytest tests/eval/test_mimotable_adapter.py -q
    ```
+
+3. **Track 3 — Microsoft `HiTab` Hierarchical Tables (`eval/hitab/`, ACL 2022)**:
+   - Curated hierarchical multi-header statistical tables converted to `.xlsx` via `eval/hitab/build_hitab.py` (`--track hitab` or `--track all`). Cached `.xlsx` artifacts stay under gitignored `eval/hitab/.cache/`.
 
 ### Running the Evaluation Harness
 
@@ -267,3 +270,18 @@ Use this script to showcase SheetLens's end-to-end guardrails in 2 minutes using
    - Point out the **Independent Critic** card (`PASS`): a fresh zero-prior Pi agent with read-only tools verified the claims against `SessionLedger` SQL.
    - Click **Preview** on `pnl_evidence.html` to open the **100% offline handle-bound HTML Evidence Report**: click any KPI badge or zero-baseline Okabe-Ito bar chart badge to open the **Cell Provenance Inspector** drawer, scroll to the **Mechanical Audit & Disclosures** panel (showing the verbatim Gate Override and Reconciliation Mismatch), and step through the embedded **Interactive Trace Replay**.
    - *(Bonus)* Show `09_chart_embedded_product_report.xlsx` with `annotated_copy`: SheetLens detects `xl/charts/chart1.xml` inside the OOXML ZIP archive and automatically degrades to a standalone Audit & Canonical `.xlsx` (`degraded_reason` disclosed) so embedded Excel charts are never stripped.
+
+---
+
+## 6. v0.1.0 Scope & v0.2+ Iteration Roadmap
+
+### What v0.1.0 Delivers (Current Baseline)
+- **Positioning**: Strictly non-destructive **dirty-spreadsheet inspection, reconciliation, and verifiable analysis** (source workbooks are never modified in place).
+- **Verified Guardrails**: 7 orthogonal primitives, 5 deterministic Verification Gates, layered Analytical Traps, 3-tier Cell Provenance (`row_exact` / `group_compressed` / `query_scoped`), smart zero-prior Independent Critic (`--verify`), zero-CDN Web Evidence Workbench + interactive CLI REPL, and 3 Copy-on-Write deliverables (`clean_csv`/`clean_xlsx`, `annotated_copy`, editorial offline `html_report`).
+- **Measured Evidence**: 44-task 3-Arm (+ Critic) live ablation (`0.0%` silent error rate, `97.7%` provenance accuracy, `73.3%` Open-Ended accuracy).
+
+### Planned v0.2+ Iterations
+- **Audit + Safe Write-Back ("审改一体")**: Generate new formula-bearing business `.xlsx` deliverables (summary sheets, cleaned recalculations, structured templates) directly from verified audit findings without risking original files.
+- **Vertical Domain Templates**: One-click workflows for high-stakes business auditing (engineering/equipment quotation review, monthly financial P&L reconciliation, e-commerce settlement checks).
+- **Key-Value Form Sheet Recognition & Multi-Workbook Reconciliation**: Dedicated handling for KV parameter sheets paired with multi-sheet detail BOMs, plus cross-file reconciliation across separate `.xlsx` uploads.
+- **Provenance Extractor Hygiene**: Strictly exclude `peek_region` summary-row coordinates from detail `cited_rows` when already isolated in `excluded_summary_rows`.

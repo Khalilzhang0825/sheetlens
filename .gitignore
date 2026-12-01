@@ -10,5 +10,7 @@ __pycache__/
 *.duckdb.wal
 .env
 .env.local
+.agents/
+.claude/
 eval-out/
 .DS_Store
