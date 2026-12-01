@@ -52,6 +52,14 @@ export type SheetLensRuntimeEvent =
       autoMemoryBytes: number;
       truncated: boolean;
       timestamp: string;
+    }
+  | {
+      type: "playbook_loaded";
+      name: string;
+      source: "builtin" | "custom";
+      trigger: "tool" | "preload";
+      version: string;
+      timestamp: string;
     };
 
 function extractThinkingBlocksText(message: AssistantMessage | undefined): string {

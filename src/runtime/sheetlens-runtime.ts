@@ -54,6 +54,14 @@ import {
   rememberCaliber as appendCaliberMemory,
 } from "./memory.js";
 import {
+  discoverPlaybooks,
+  formatPlaybookContextMessage,
+  LOAD_PLAYBOOK_TOOL_NAME,
+  type PlaybookCatalogEntry,
+  type PlaybookDocument,
+  type PlaybookRegistry,
+} from "./playbooks.js";
+import {
   buildResumedContextMessages,
   computeFileSha256Safe,
   SessionStore,
@@ -150,6 +158,10 @@ export interface SheetLensRuntimeOptions {
   persistSession?: boolean;
   enableMemory?: boolean;
   memoryDir?: string;
+  enablePlaybooks?: boolean;
+  playbooksDir?: string;
+  builtinPlaybooksDir?: string;
+  preloadPlaybooks?: string[];
   workspaceRoot?: string;
   systemPrompt?: string;
   getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
@@ -305,6 +317,8 @@ export class SheetLensRuntime {
   readonly mode: SheetLensRuntimeMode;
   readonly enablePlanTool: boolean;
   readonly enableMemory: boolean;
+  readonly enablePlaybooks: boolean;
+  readonly playbookRegistry: PlaybookRegistry;
   readonly effectiveThinkingLevel: ThinkingLevel;
   readonly ledger: SessionLedger;
   readonly supervisor: WorkerSupervisor;
@@ -350,12 +364,29 @@ export class SheetLensRuntime {
   private criticThinkingStartMs: number | null = null;
   private readonly pendingToolArgs = new Map<string, unknown>();
   private readonly turnToolsCalled = new Set<string>();
+  private readonly loadedPlaybooks = new Set<string>();
+  private readonly pendingPreloadPlaybooks: string[] = [];
 
   constructor(options: SheetLensRuntimeOptions) {
     this.mode =
       options.mode ?? (options.clarificationHandler.mode === "eval_auto" ? "eval" : "interactive");
     this.enablePlanTool = options.enablePlanTool ?? this.mode === "interactive";
     this.enableMemory = options.enableMemory ?? this.mode === "interactive";
+    this.enablePlaybooks = options.enablePlaybooks ?? this.mode === "interactive";
+    this.playbookRegistry = this.enablePlaybooks
+      ? discoverPlaybooks({
+          builtinDir: options.builtinPlaybooksDir,
+          customDir: options.playbooksDir,
+        })
+      : discoverPlaybooks({ builtinDir: "", customDir: null });
+    if (options.preloadPlaybooks?.length) {
+      for (const name of options.preloadPlaybooks) {
+        const trimmed = name.trim();
+        if (trimmed && !this.pendingPreloadPlaybooks.includes(trimmed)) {
+          this.pendingPreloadPlaybooks.push(trimmed);
+        }
+      }
+    }
 
     const store =
       options.sessionStore ??
@@ -446,6 +477,10 @@ export class SheetLensRuntime {
       ledger: this.ledger,
       clarificationHandler: this.clarificationHandler,
       includePlanTool: this.enablePlanTool,
+      playbookRegistry: this.enablePlaybooks ? this.playbookRegistry : undefined,
+      onPlaybookLoaded: async (doc) => {
+        await this.recordPlaybookLoaded(doc, "tool");
+      },
     });
 
     const basePrompt = options.systemPrompt ?? DEFAULT_ANALYST_SYSTEM_PROMPT;
@@ -455,6 +490,16 @@ export class SheetLensRuntime {
     }
     if (this.enablePlanTool && !basePrompt.includes(UPDATE_PLAN_TOOL_NAME)) {
       promptParts.push(UPDATE_PLAN_INSTRUCTION);
+    }
+    if (
+      this.enablePlaybooks &&
+      this.playbookRegistry.size > 0 &&
+      !basePrompt.includes(LOAD_PLAYBOOK_TOOL_NAME)
+    ) {
+      const catalogPrompt = this.playbookRegistry.formatCatalogForSystemPrompt();
+      if (catalogPrompt) {
+        promptParts.push(catalogPrompt);
+      }
     }
     const systemPrompt = promptParts.join("\n\n");
 
@@ -544,6 +589,26 @@ export class SheetLensRuntime {
     return estimateContextTokens(folded);
   }
 
+  getPlaybookCatalog(): PlaybookCatalogEntry[] {
+    return this.playbookRegistry.listCatalog();
+  }
+
+  getLoadedPlaybooks(): string[] {
+    return [...this.loadedPlaybooks];
+  }
+
+  preloadPlaybook(name: string): PlaybookDocument | null {
+    const trimmed = name.trim();
+    const doc = this.playbookRegistry.get(trimmed);
+    if (!doc) {
+      return null;
+    }
+    if (!this.loadedPlaybooks.has(doc.meta.name) && !this.pendingPreloadPlaybooks.includes(doc.meta.name)) {
+      this.pendingPreloadPlaybooks.push(doc.meta.name);
+    }
+    return doc;
+  }
+
   rememberCaliber(note: string, caliberType = "manual"): { path: string; entry: string } {
     return appendCaliberMemory(note, {
       workbookMeta: this.ledger.workbookMeta,
@@ -580,6 +645,7 @@ export class SheetLensRuntime {
     }
 
     await this.injectWorkbookMemoryIfNeeded();
+    await this.injectPreloadedPlaybooksIfNeeded();
     this.persistMeta("active");
     this.persistRollout("user_message", { text: userPrompt });
 
@@ -630,6 +696,7 @@ export class SheetLensRuntime {
     this.turnToolsCalled.clear();
 
     await this.injectWorkbookMemoryIfNeeded();
+    await this.injectPreloadedPlaybooksIfNeeded();
     this.persistMeta("active");
     this.persistRollout("user_message", { text: prompt });
 
@@ -737,6 +804,72 @@ export class SheetLensRuntime {
       memAckMsg,
       ...current.slice(systemCount),
     ];
+  }
+
+  private async recordPlaybookLoaded(
+    doc: PlaybookDocument,
+    trigger: "tool" | "preload",
+  ): Promise<void> {
+    this.loadedPlaybooks.add(doc.meta.name);
+    await this.emitRuntimeEvent({
+      type: "playbook_loaded",
+      name: doc.meta.name,
+      source: doc.meta.source,
+      trigger,
+      version: doc.meta.version,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  private async injectPreloadedPlaybooksIfNeeded(): Promise<void> {
+    if (!this.enablePlaybooks || this.pendingPreloadPlaybooks.length === 0) {
+      return;
+    }
+    const toLoad = this.pendingPreloadPlaybooks.splice(0, this.pendingPreloadPlaybooks.length);
+    const docs: PlaybookDocument[] = [];
+    for (const name of toLoad) {
+      if (this.loadedPlaybooks.has(name)) continue;
+      const doc = this.playbookRegistry.get(name);
+      if (!doc) continue;
+      docs.push(doc);
+    }
+    if (docs.length === 0) {
+      return;
+    }
+
+    const injectedText = docs.map((d) => formatPlaybookContextMessage(d)).join("\n\n");
+    const pbUserMsg: AgentMessage = {
+      role: "user",
+      content: `Preloaded Domain Playbook(s) selected by user quick action:\n\n${injectedText}`,
+      timestamp: Date.now(),
+    };
+    const pbAckMsg: AssistantMessage = {
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: `Loaded domain playbook(s): ${docs.map((d) => d.meta.name).join(", ")}. I will follow these methodology rules while keeping all deterministic SheetLens verification gates enforced.`,
+        },
+      ],
+      api: this.primaryModel.api,
+      provider: this.primaryModel.provider,
+      model: this.primaryModel.id,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: Date.now(),
+    };
+
+    this.agent.state.messages = [...this.agent.state.messages, pbUserMsg, pbAckMsg];
+    for (const doc of docs) {
+      await this.recordPlaybookLoaded(doc, "preload");
+    }
   }
 
   private shouldInvokeCritic(policy: SheetLensVerifyPolicy, isFollowUp = false): boolean {
