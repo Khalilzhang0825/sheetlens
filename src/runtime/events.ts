@@ -24,6 +24,7 @@ export interface ReportStageEvent {
   status: "start" | "completed" | "skipped" | "failed";
   detail?: string;
   attempt?: number;
+  version?: number;
   modelId?: string;
   artifactPath?: string;
   timestamp: string;

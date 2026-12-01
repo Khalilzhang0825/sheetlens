@@ -18,6 +18,7 @@ import {
   type RequestClarificationParams,
   type ToolEnvelope,
 } from "../contracts.js";
+import type { WorkerSupervisor } from "../worker/supervisor.js";
 import { ClarificationError, type ClarificationHandler } from "./clarification.js";
 import type { ReportStage, ReportStageEvent } from "./events.js";
 import type { SessionLedger } from "./ledger.js";
@@ -31,9 +32,15 @@ import {
   type ReportOutlinePlan,
   type VerifiedDataBundle,
 } from "./report-bundle.js";
+import {
+  injectReportRuntimeEnhancements,
+  stripReportRuntimeEnhancements,
+} from "./report-postprocess.js";
+import { ReportVersionStore, type ReportVersionRecord } from "./report-versions.js";
 import type { SheetLensToolDetails } from "./tools.js";
 
 export const GENERATE_REPORT_TOOL_NAME = "generate_report" as const;
+export const REVISE_REPORT_TOOL_NAME = "revise_report" as const;
 export const DEFAULT_REPORT_DESIGNER_MAX_STEPS = 8;
 export const DEFAULT_MAX_REPORT_CONTINUATIONS = 3;
 
@@ -69,6 +76,7 @@ export interface ReportVerificationMetrics {
   has_closing_html: boolean;
   external_url_count: number;
   byte_length: number;
+  visual_check?: string;
 }
 
 export interface ReportVerificationResult {
@@ -76,6 +84,7 @@ export interface ReportVerificationResult {
   status: "PASS" | "FAIL";
   issues: ReportVerificationIssue[];
   metrics: ReportVerificationMetrics;
+  visual_check?: string;
 }
 
 export interface ReportVerifierInput {
@@ -94,6 +103,10 @@ export interface RunReportDesignerOptions {
   ledger: SessionLedger;
   sessionDir: string;
   outputName?: string;
+  initialHtml?: string;
+  revisionInstructions?: string;
+  baseVersion?: number;
+  persistDraftToDisk?: boolean;
   model: Model<Api>;
   streamFn: StreamFn;
   getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
@@ -170,9 +183,32 @@ export const GenerateReportParamsSchema = obj({
 
 export type GenerateReportParams = Static<typeof GenerateReportParamsSchema>;
 
+export const ReviseReportParamsSchema = obj({
+  revision_instructions: str({
+    minLength: 1,
+    description: "Specific surgical edits to apply to the existing Evidence Report snapshot (e.g. palette tweak, copy edits, layout change, or adding a chart).",
+  }),
+  base_version: opt(
+    int({
+      minimum: 1,
+      description: "Optional report snapshot version number to revise (defaults to the active/latest snapshot).",
+    }),
+  ),
+  additional_query_ids: opt(
+    arr(str({ minLength: 1 }), {
+      description: "Optional new verified query_id handles ONLY when extra SQL slices were queried for this revision.",
+    }),
+  ),
+  title: opt(str({ description: "Optional updated report title." })),
+  output_name: opt(str({ description: "Optional alias .html filename inside session deliverables/." })),
+});
+
+export type ReviseReportParams = Static<typeof ReviseReportParamsSchema>;
+
 export interface GenerateReportToolDeps {
   ledger: SessionLedger;
   sessionDir: string;
+  versionStore?: ReportVersionStore;
   clarificationHandler?: ClarificationHandler;
   playbookRegistry?: PlaybookRegistry;
   getModel: () => Model<Api>;
@@ -458,6 +494,73 @@ export function verifyReportHtmlBaseline(input: ReportVerifierInput): ReportVeri
   };
 }
 
+/**
+ * Creates a `ReportHtmlVerifier` backed by the Python worker's scale-aware
+ * `_verify_report_html` RPC (`python/sheetlens_engine/post_write_html.py`),
+ * reconciling `data-query-ref` / `data-raw-value` / `data-cell-ref` directly
+ * against DuckDB `_sl_query_cache` and `VerifiedDataBundle` snapshots.
+ */
+export function createWorkerReportHtmlVerifier(
+  supervisor: WorkerSupervisor,
+  options?: { runVisualCheck?: boolean },
+): ReportHtmlVerifier {
+  return async (input: ReportVerifierInput): Promise<ReportVerificationResult> => {
+    const querySnapshots = input.bundle.queries.map((q) => ({
+      query_id: q.query_id,
+      total_rows: q.total_rows,
+      truncated: q.truncated,
+      columns: q.columns,
+      rows: q.rows,
+    }));
+    const env = await supervisor.verifyReportHtml({
+      html: input.html,
+      query_snapshots: querySnapshots,
+      ...(input.artifactPath ? { artifact_path: input.artifactPath } : {}),
+      run_visual_check: options?.runVisualCheck ?? true,
+    });
+    if (env.status !== "ok" || !env.data) {
+      return {
+        passed: false,
+        status: "FAIL",
+        issues: [
+          {
+            code: env.error_code ?? "WORKER_VERIFY_ERROR",
+            severity: "error",
+            message: `Python _verify_report_html failed: ${JSON.stringify(env.data)}`,
+          },
+        ],
+        metrics: {
+          bound_metric_count: 0,
+          kpi_count: 0,
+          unbound_kpi_count: 0,
+          svg_count: 0,
+          has_design_plan: false,
+          has_print_css: false,
+          has_audit_appendix: false,
+          has_closing_html: isHtmlComplete(input.html),
+          external_url_count: 0,
+          byte_length: Buffer.byteLength(input.html, "utf8"),
+          visual_check: "skipped_error",
+        },
+        visual_check: "skipped_error",
+      };
+    }
+    const d = env.data;
+    return {
+      passed: d.passed,
+      status: d.status,
+      issues: d.issues.map((i) => ({
+        code: i.code,
+        severity: i.severity,
+        message: i.message,
+        ...(i.detail ? { detail: i.detail } : {}),
+      })),
+      metrics: { ...d.metrics },
+      visual_check: d.visual_check,
+    };
+  };
+}
+
 export function sanitizeReportFilename(outputName?: string): string {
   const raw = (outputName ?? "").trim();
   const base = raw ? path.basename(raw) : `evidence_report_${Date.now()}.html`;
@@ -536,11 +639,12 @@ export async function runReportDesigner(
     });
   };
 
+  const persistDraftToDisk = options.persistDraftToDisk ?? true;
   const targetPath = resolveDeliverableReportPath(options.sessionDir, options.outputName);
-  let currentHtml = "";
+  let currentHtml = options.initialHtml ? stripReportRuntimeEnhancements(options.initialHtml) : "";
   let lastVerification: ReportVerificationResult | null = null;
   let lastVerifiedHtml = "";
-  let designPlanEmitted = false;
+  let designPlanEmitted = Boolean(options.initialHtml);
   let draftingStarted = false;
   let steps = 0;
   let hitStepCap = false;
@@ -548,7 +652,7 @@ export async function runReportDesigner(
   let continuationsUsed = 0;
 
   const writeBufferToDisk = () => {
-    if (currentHtml.length > 0) {
+    if (persistDraftToDisk && currentHtml.length > 0) {
       fs.writeFileSync(targetPath, currentHtml, "utf8");
     }
   };
@@ -821,17 +925,38 @@ export async function runReportDesigner(
     });
   }
 
-  await emitStage("design_plan", "start", {
-    detail: "Designing 5-token visual system and report narrative from VerifiedDataBundle",
-  });
+  const isRevisionMode = Boolean(options.initialHtml && options.revisionInstructions);
+  if (isRevisionMode) {
+    await emitStage("drafting", "start", {
+      detail: `Surgical revision of report v${options.baseVersion ?? "?"}: ${options.revisionInstructions!.slice(0, 120)}`,
+    });
+    draftingStarted = true;
+  } else {
+    await emitStage("design_plan", "start", {
+      detail: "Designing 5-token visual system and report narrative from VerifiedDataBundle",
+    });
+  }
 
-  const initialPrompt = [
-    "Author a publication-grade, 100% offline single-file HTML Evidence Report using ONLY the VerifiedDataBundle below.",
-    "Follow the 5-Token Design Plan, conclusion-first hero, baseline context layer, inline SVG charts with viewBox, structured data-query-ref + data-raw-value KPI bindings, @media print rules, and collapsible <details> Audit Appendix.",
-    "Call write_report_html first, then call verify_report_html until PASS.",
-    "VerifiedDataBundle:",
-    JSON.stringify(options.bundle),
-  ].join("\n\n");
+  const initialPrompt = isRevisionMode
+    ? [
+        `You are performing a SURGICAL REVISION on an existing verified HTML Evidence Report (base version v${options.baseVersion ?? "?"}).`,
+        "The existing clean HTML draft is already loaded in your report buffer.",
+        "Revision Instructions:",
+        options.revisionInstructions!,
+        "Workflow:",
+        "1. Call `read_report_html` to inspect the relevant lines of the existing HTML.",
+        "2. Apply targeted edits via `patch_report_html({ target, replacement })` while preserving all existing verified `data-query-ref` / `data-raw-value` / `data-cell-ref` bindings, inline SVG viewBoxes, zero-baseline bars, and `<details>` Audit Appendix unless explicitly asked to change them.",
+        "3. Call `verify_report_html({})` and fix any reported issues until PASS.",
+        "VerifiedDataBundle (ONLY use numbers present in this bundle):",
+        JSON.stringify(options.bundle),
+      ].join("\n\n")
+    : [
+        "Author a publication-grade, 100% offline single-file HTML Evidence Report using ONLY the VerifiedDataBundle below.",
+        "Follow the 5-Token Design Plan, conclusion-first hero, baseline context layer, inline SVG charts with viewBox, structured data-query-ref + data-raw-value KPI bindings, @media print rules, and collapsible <details> Audit Appendix.",
+        "Call write_report_html first, then call verify_report_html until PASS.",
+        "VerifiedDataBundle:",
+        JSON.stringify(options.bundle),
+      ].join("\n\n");
 
   await designerAgent.prompt(initialPrompt);
 
@@ -1232,11 +1357,14 @@ export function createGenerateReportTool(
         referenceStyle,
       });
 
+      const versionStore = deps.versionStore ?? new ReportVersionStore(deps.sessionDir);
+
       const designerRes = await runReportDesigner({
         bundle,
         ledger: deps.ledger,
         sessionDir: deps.sessionDir,
         outputName: params.output_name,
+        persistDraftToDisk: false,
         model: deps.getModel(),
         streamFn: deps.getStreamFn(),
         getApiKey: deps.getApiKey?.(),
@@ -1250,7 +1378,7 @@ export function createGenerateReportTool(
 
       const tableIds = [...new Set(bundle.queries.flatMap((q) => q.table_ids))];
 
-      if (!designerRes.verification.passed || !designerRes.artifactPath) {
+      if (!designerRes.verification.passed || !designerRes.html.trim()) {
         const env: ToolEnvelope = {
           status: "soft_blocked",
           error_code: "REPORT_VERIFICATION_FAILED",
@@ -1291,10 +1419,30 @@ export function createGenerateReportTool(
         };
       }
 
+      const enhancedHtml = injectReportRuntimeEnhancements(designerRes.html, bundle);
+      const versionRecord: ReportVersionRecord = versionStore.saveNewVersion({
+        html: enhancedHtml,
+        title: params.title,
+        prompt: mergedBrief || params.title,
+        revisionOf: null,
+        gateVerdict: designerRes.verification.status,
+        queryIds: params.query_ids,
+        modelId: designerRes.modelId,
+        outputName: params.output_name,
+      });
+
+      const primaryArtifactPath = versionRecord.aliasPath ?? versionRecord.artifactPath;
+      const allArtifacts = versionRecord.aliasPath
+        ? [versionRecord.aliasPath, versionRecord.artifactPath]
+        : [versionRecord.artifactPath];
+
       const deliverableData: ExportDeliverableData & Record<string, unknown> = {
         format: "html_report",
-        artifact_path: designerRes.artifactPath,
-        artifacts: [designerRes.artifactPath],
+        artifact_path: primaryArtifactPath,
+        artifacts: allArtifacts,
+        snapshot_path: versionRecord.artifactPath,
+        version: versionRecord.version,
+        version_filename: versionRecord.filename,
         table_ids: tableIds,
         source_unmodified: true,
         model_id: designerRes.modelId,
@@ -1314,7 +1462,7 @@ export function createGenerateReportTool(
         ledger_ref: {
           table_id: null,
           query_id: params.query_ids[0] ?? null,
-          artifact_path: designerRes.artifactPath,
+          artifact_path: primaryArtifactPath,
         },
         next_actions: [],
       };
@@ -1323,11 +1471,224 @@ export function createGenerateReportTool(
         content: [
           {
             type: "text",
-            text: `[generate_report] status=ok artifact_path=${designerRes.artifactPath} model=${designerRes.modelId} bound_metrics=${designerRes.verification.metrics.bound_metric_count} svgs=${designerRes.verification.metrics.svg_count} truncation_recovered=${designerRes.truncationDetected}`,
+            text: `[generate_report] status=ok version=v${versionRecord.version} artifact_path=${primaryArtifactPath} snapshot=${versionRecord.filename} model=${designerRes.modelId} bound_metrics=${designerRes.verification.metrics.bound_metric_count} svgs=${designerRes.verification.metrics.svg_count} truncation_recovered=${designerRes.truncationDetected}`,
           },
         ],
         details: {
           toolName: GENERATE_REPORT_TOOL_NAME,
+          envelope: envelope as unknown as JsonObject,
+        },
+        structuredContent: envelope as unknown as JsonValue,
+        isError: false,
+      };
+    },
+  };
+}
+
+/**
+ * Exposes `revise_report` to the main `SheetLensRuntime` agent for surgical
+ * multi-turn edits on the active/latest HTML Evidence Report snapshot:
+ * 1. Loads the immutable base snapshot (`report_vN.html`) and strips prior injected
+ *    runtime scripts so Report Designer edits clean HTML.
+ * 2. Invokes `Report Designer` directly via `read_report_html` + `patch_report_html`
+ *    + `verify_report_html` without re-running Outline-First or upstream table ingestion
+ *    (merging `additional_query_ids` only if extra SQL slices were queried).
+ * 3. Re-injects offline Provenance Drawer + `postMessage` bridge + Export PNG and
+ *    persists a NEW immutable snapshot (`report_v{N+1}.html`).
+ */
+export function createReviseReportTool(
+  deps: GenerateReportToolDeps,
+): AgentTool<typeof ReviseReportParamsSchema, SheetLensToolDetails> {
+  return {
+    name: REVISE_REPORT_TOOL_NAME,
+    label: "Revise Evidence Report",
+    description:
+      "Surgically revise the latest (or specified) verified HTML Evidence Report snapshot via the isolated Report Designer subagent (`read_report_html` + `patch_report_html` + `verify_report_html`), persisting a new immutable version (`report_v2.html`, `report_v3.html`, …) without re-running upstream table ingestion.",
+    parameters: ReviseReportParamsSchema,
+    executionMode: "sequential",
+    execute: async (
+      _toolCallId,
+      params: ReviseReportParams,
+    ): Promise<AgentToolResult<SheetLensToolDetails>> => {
+      const versionStore = deps.versionStore ?? new ReportVersionStore(deps.sessionDir);
+      const targetBaseVersion = params.base_version ?? versionStore.getActiveVersion()?.version;
+      const baseRecord =
+        targetBaseVersion !== undefined ? versionStore.getVersion(targetBaseVersion) : null;
+
+      if (!baseRecord) {
+        const env = makeReportToolErrorEnvelope(
+          "NO_REPORT_VERSION",
+          targetBaseVersion !== undefined
+            ? `revise_report could not find report snapshot version v${targetBaseVersion}.`
+            : "revise_report requires an existing verified report snapshot. Call generate_report first.",
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text: `[revise_report] status=error error_code=${env.error_code}\n${(env.data as { message: string }).message}`,
+            },
+          ],
+          details: { toolName: REVISE_REPORT_TOOL_NAME, envelope: env as unknown as JsonObject },
+          structuredContent: env as unknown as JsonValue,
+          isError: true,
+        };
+      }
+
+      const additionalIds = (params.additional_query_ids ?? []).map((q) => q.trim()).filter(Boolean);
+      const unknownAdditional = additionalIds.filter((qid) => !deps.ledger.hasQueryId(qid));
+      if (unknownAdditional.length > 0) {
+        const env = makeReportToolErrorEnvelope(
+          ERROR_CODES.UNKNOWN_QUERY_ID,
+          `revise_report references unknown additional_query_id(s): ${unknownAdditional.join(", ")}. Run query_canonical first.`,
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text: `[revise_report] status=error error_code=${env.error_code}\n${(env.data as { message: string }).message}`,
+            },
+          ],
+          details: { toolName: REVISE_REPORT_TOOL_NAME, envelope: env as unknown as JsonObject },
+          structuredContent: env as unknown as JsonValue,
+          isError: true,
+        };
+      }
+
+      const baseQueryIds = baseRecord.queryIds.filter((qid) => deps.ledger.hasQueryId(qid));
+      const mergedQueryIds = [...new Set([...baseQueryIds, ...additionalIds])];
+      const effectiveQueryIds =
+        mergedQueryIds.length > 0 ? mergedQueryIds : [...deps.ledger.executedQueries.keys()];
+
+      const resolvedTitle = params.title?.trim() || baseRecord.title;
+      const bundle = buildVerifiedDataBundle({
+        ledger: deps.ledger,
+        queryIds: effectiveQueryIds,
+        title: resolvedTitle,
+        userBrief: params.revision_instructions,
+        designPlan: deps.getActiveRecipe?.()?.reportDesignPlan,
+        referenceStyle: deps.getReferenceStyle?.(),
+      });
+
+      const cleanBaseHtml = stripReportRuntimeEnhancements(baseRecord.html);
+
+      const designerRes = await runReportDesigner({
+        bundle,
+        ledger: deps.ledger,
+        sessionDir: deps.sessionDir,
+        outputName: params.output_name,
+        initialHtml: cleanBaseHtml,
+        revisionInstructions: params.revision_instructions,
+        baseVersion: baseRecord.version,
+        persistDraftToDisk: false,
+        model: deps.getModel(),
+        streamFn: deps.getStreamFn(),
+        getApiKey: deps.getApiKey?.(),
+        thinkingLevel: deps.getThinkingLevel?.() ?? "off",
+        maxSteps: deps.getMaxSteps?.() ?? DEFAULT_REPORT_DESIGNER_MAX_STEPS,
+        playbookRegistry: deps.playbookRegistry,
+        verifier: deps.getVerifier?.(),
+        onEvent: deps.onDesignerEvent,
+        onStageEvent: deps.onStageEvent,
+      });
+
+      const tableIds = [...new Set(bundle.queries.flatMap((q) => q.table_ids))];
+
+      if (!designerRes.verification.passed || !designerRes.html.trim()) {
+        const env: ToolEnvelope = {
+          status: "soft_blocked",
+          error_code: "REPORT_VERIFICATION_FAILED",
+          data: {
+            format: "html_report",
+            artifact_path: "",
+            revision_of: baseRecord.version,
+            table_ids: tableIds,
+            model_id: designerRes.modelId,
+            steps: designerRes.steps,
+            verification: designerRes.verification,
+          },
+          gates_and_traps: designerRes.verification.issues.map((i) => ({
+            kind: "gate" as const,
+            id: i.code,
+            severity: i.severity === "error" ? ("SOFT_BLOCK" as const) : ("WARN" as const),
+            message: i.message,
+          })),
+          ledger_ref: {
+            table_id: null,
+            query_id: effectiveQueryIds[0] ?? null,
+            artifact_path: null,
+          },
+          next_actions: [],
+        };
+        return {
+          content: [
+            {
+              type: "text",
+              text: `[revise_report] status=soft_blocked revision_of=v${baseRecord.version} verification=FAIL issues=${designerRes.verification.issues.map((i) => `${i.code}: ${i.message}`).join("; ")}`,
+            },
+          ],
+          details: { toolName: REVISE_REPORT_TOOL_NAME, envelope: env as unknown as JsonObject },
+          structuredContent: env as unknown as JsonValue,
+          isError: true,
+        };
+      }
+
+      const enhancedHtml = injectReportRuntimeEnhancements(designerRes.html, bundle);
+      const newVersion: ReportVersionRecord = versionStore.saveNewVersion({
+        html: enhancedHtml,
+        title: resolvedTitle,
+        prompt: params.revision_instructions,
+        revisionOf: baseRecord.version,
+        gateVerdict: designerRes.verification.status,
+        queryIds: effectiveQueryIds,
+        modelId: designerRes.modelId,
+        outputName: params.output_name,
+      });
+
+      const primaryArtifactPath = newVersion.aliasPath ?? newVersion.artifactPath;
+      const allArtifacts = newVersion.aliasPath
+        ? [newVersion.aliasPath, newVersion.artifactPath]
+        : [newVersion.artifactPath];
+
+      const deliverableData: ExportDeliverableData & Record<string, unknown> = {
+        format: "html_report",
+        artifact_path: primaryArtifactPath,
+        artifacts: allArtifacts,
+        snapshot_path: newVersion.artifactPath,
+        version: newVersion.version,
+        version_filename: newVersion.filename,
+        revision_of: baseRecord.version,
+        table_ids: tableIds,
+        source_unmodified: true,
+        model_id: designerRes.modelId,
+        steps: designerRes.steps,
+        truncation_detected: designerRes.truncationDetected,
+        continuations_used: designerRes.continuationsUsed,
+        verification: designerRes.verification,
+      };
+
+      const envelope: ToolEnvelope<typeof deliverableData> = {
+        status: "ok",
+        error_code: null,
+        data: deliverableData,
+        gates_and_traps: [],
+        ledger_ref: {
+          table_id: null,
+          query_id: effectiveQueryIds[0] ?? null,
+          artifact_path: primaryArtifactPath,
+        },
+        next_actions: [],
+      };
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `[revise_report] status=ok version=v${newVersion.version} revision_of=v${baseRecord.version} artifact_path=${primaryArtifactPath} snapshot=${newVersion.filename} model=${designerRes.modelId} bound_metrics=${designerRes.verification.metrics.bound_metric_count}`,
+          },
+        ],
+        details: {
+          toolName: REVISE_REPORT_TOOL_NAME,
           envelope: envelope as unknown as JsonObject,
         },
         structuredContent: envelope as unknown as JsonValue,

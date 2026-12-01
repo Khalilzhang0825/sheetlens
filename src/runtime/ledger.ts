@@ -688,7 +688,8 @@ export class SessionLedger {
         break;
       }
 
-      case "generate_report": {
+      case "generate_report":
+      case "revise_report": {
         if (envelope.status === "ok") {
           const data = envelope.data as Partial<ExportDeliverableData> & {
             cancelled?: boolean;
