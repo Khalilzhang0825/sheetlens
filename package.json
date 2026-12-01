@@ -7,6 +7,7 @@
   "scripts": {
     "cli": "tsx src/cli/index.ts",
     "eval": "tsx src/eval/cli.ts",
+    "eval:track4": "tsx src/eval/track4-cli.ts",
     "web": "tsx src/web/server.ts",
     "web:dev": "npm --prefix web run dev",
     "web:build": "npm --prefix web run build",

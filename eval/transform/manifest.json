@@ -1,0 +1,624 @@
+{
+  "suite": "sheetlens_track4_transform",
+  "version": "2.0.0",
+  "task_count": 16,
+  "categories": {
+    "multi_file_consolidation": 4,
+    "template_copy_augment": 4,
+    "complex_object_rebuild": 4,
+    "cross_workbook_reconciliation": 4
+  },
+  "tasks": [
+    {
+      "id": "T4-01",
+      "category": "multi_file_consolidation",
+      "title": "跨区异构表头合并（剔除小计防重复计算）",
+      "workbooks": [
+        "fixtures/t4_01/east_q1.xlsx",
+        "fixtures/t4_01/west_q1.xlsx"
+      ],
+      "prompt": "合并华东与华西 Q1 销售表（剔除原表小计/合计行），生成带真公式汇总的《Q1_Consolidated.xlsx》。",
+      "expected_write_mode": "clean_rebuild",
+      "require_complex_object_disclosure": false,
+      "expected_sheets": [
+        "Summary",
+        "Detail"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Summary",
+          "cell": "B2",
+          "expected_value": 200000.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        },
+        {
+          "sheet": "Summary",
+          "cell": "B3",
+          "expected_value": 150000.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        },
+        {
+          "sheet": "Summary",
+          "cell": "B4",
+          "expected_value": 350000.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ]
+    },
+    {
+      "id": "T4-02",
+      "category": "multi_file_consolidation",
+      "title": "含隐藏测试行的月度合并（默认仅汇总可见行）",
+      "workbooks": [
+        "fixtures/t4_02/jan_rev.xlsx",
+        "fixtures/t4_02/feb_rev.xlsx"
+      ],
+      "prompt": "合并 1-2 月收入表，剔除隐藏的测试行，输出各部门合计数（含公式）到《JanFeb_Visible.xlsx》。",
+      "expected_write_mode": "clean_rebuild",
+      "require_complex_object_disclosure": false,
+      "expected_sheets": [
+        "Summary",
+        "Detail"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Summary",
+          "cell": "B2",
+          "expected_value": 90000.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        },
+        {
+          "sheet": "Summary",
+          "cell": "B3",
+          "expected_value": 120000.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        },
+        {
+          "sheet": "Summary",
+          "cell": "B4",
+          "expected_value": 210000.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ]
+    },
+    {
+      "id": "T4-03",
+      "category": "multi_file_consolidation",
+      "title": "跨表万元/元混合单位统一折算合并",
+      "workbooks": [
+        "fixtures/t4_03/hq_wan.xlsx",
+        "fixtures/t4_03/branch_yuan.xlsx"
+      ],
+      "prompt": "将总部(万元)与分公司(元)收入统一折算为元后合并输出《Unified_Yuan.xlsx》并写汇总公式。",
+      "expected_write_mode": "clean_rebuild",
+      "require_complex_object_disclosure": false,
+      "expected_sheets": [
+        "Summary",
+        "Detail"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Summary",
+          "cell": "B2",
+          "expected_value": 250000.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ]
+    },
+    {
+      "id": "T4-04",
+      "category": "multi_file_consolidation",
+      "title": "三期门店合并（清洗幽灵空格分组）",
+      "workbooks": [
+        "fixtures/t4_04/m1.xlsx",
+        "fixtures/t4_04/m2.xlsx",
+        "fixtures/t4_04/m3.xlsx"
+      ],
+      "prompt": "合并三个月销售表并清洗大区名称尾随空格，生成大区季度汇总公式表《Q1_Clean_Regions.xlsx》。",
+      "expected_write_mode": "clean_rebuild",
+      "require_complex_object_disclosure": false,
+      "expected_sheets": [
+        "Summary",
+        "Detail"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Summary",
+          "cell": "B2",
+          "expected_value": 350.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        },
+        {
+          "sheet": "Summary",
+          "cell": "B3",
+          "expected_value": 280.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        },
+        {
+          "sheet": "Summary",
+          "cell": "B4",
+          "expected_value": 630.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ]
+    },
+    {
+      "id": "T4-05",
+      "category": "template_copy_augment",
+      "title": "预算执行模板保真填数 + 达成率公式列",
+      "workbooks": [
+        "fixtures/t4_05/template.xlsx"
+      ],
+      "prompt": "保留企业模板样式（copy_augment），补齐 D 列动态公式与汇总行并输出《T4-05_filled.xlsx》。",
+      "expected_write_mode": "copy_augment",
+      "require_complex_object_disclosure": false,
+      "expected_sheets": [
+        "Report"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Report",
+          "cell": "D3",
+          "expected_value": 1.2,
+          "tolerance": 0.001,
+          "require_formula": true
+        },
+        {
+          "sheet": "Report",
+          "cell": "D4",
+          "expected_value": 0.9,
+          "tolerance": 0.001,
+          "require_formula": true
+        },
+        {
+          "sheet": "Report",
+          "cell": "D5",
+          "expected_value": 1.2,
+          "tolerance": 0.001,
+          "require_formula": true
+        },
+        {
+          "sheet": "Report",
+          "cell": "D6",
+          "expected_value": 2700.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ]
+    },
+    {
+      "id": "T4-06",
+      "category": "template_copy_augment",
+      "title": "毛利核算模板增量填数 + 毛利率公式列",
+      "workbooks": [
+        "fixtures/t4_06/template.xlsx"
+      ],
+      "prompt": "保留企业模板样式（copy_augment），补齐 D 列动态公式与汇总行并输出《T4-06_filled.xlsx》。",
+      "expected_write_mode": "copy_augment",
+      "require_complex_object_disclosure": false,
+      "expected_sheets": [
+        "Report"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Report",
+          "cell": "D3",
+          "expected_value": 0.36,
+          "tolerance": 0.001,
+          "require_formula": true
+        },
+        {
+          "sheet": "Report",
+          "cell": "D4",
+          "expected_value": 0.3,
+          "tolerance": 0.001,
+          "require_formula": true
+        },
+        {
+          "sheet": "Report",
+          "cell": "D5",
+          "expected_value": 0.3,
+          "tolerance": 0.001,
+          "require_formula": true
+        },
+        {
+          "sheet": "Report",
+          "cell": "D6",
+          "expected_value": 12000.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ]
+    },
+    {
+      "id": "T4-07",
+      "category": "template_copy_augment",
+      "title": "费用报销模板填数 + 含税合计公式",
+      "workbooks": [
+        "fixtures/t4_07/template.xlsx"
+      ],
+      "prompt": "保留企业模板样式（copy_augment），补齐 D 列动态公式与汇总行并输出《T4-07_filled.xlsx》。",
+      "expected_write_mode": "copy_augment",
+      "require_complex_object_disclosure": false,
+      "expected_sheets": [
+        "Report"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Report",
+          "cell": "D3",
+          "expected_value": 2544.0,
+          "tolerance": 0.001,
+          "require_formula": true
+        },
+        {
+          "sheet": "Report",
+          "cell": "D4",
+          "expected_value": 8480.0,
+          "tolerance": 0.001,
+          "require_formula": true
+        },
+        {
+          "sheet": "Report",
+          "cell": "D5",
+          "expected_value": 1696.0,
+          "tolerance": 0.001,
+          "require_formula": true
+        },
+        {
+          "sheet": "Report",
+          "cell": "D6",
+          "expected_value": 12720.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ]
+    },
+    {
+      "id": "T4-08",
+      "category": "template_copy_augment",
+      "title": "渠道返利模板填数 + 阶梯返利公式",
+      "workbooks": [
+        "fixtures/t4_08/template.xlsx"
+      ],
+      "prompt": "保留企业模板样式（copy_augment），补齐 D 列动态公式与汇总行并输出《T4-08_filled.xlsx》。",
+      "expected_write_mode": "copy_augment",
+      "require_complex_object_disclosure": false,
+      "expected_sheets": [
+        "Report"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Report",
+          "cell": "D3",
+          "expected_value": 500.0,
+          "tolerance": 0.001,
+          "require_formula": true
+        },
+        {
+          "sheet": "Report",
+          "cell": "D4",
+          "expected_value": 1600.0,
+          "tolerance": 0.001,
+          "require_formula": true
+        },
+        {
+          "sheet": "Report",
+          "cell": "D5",
+          "expected_value": 900.0,
+          "tolerance": 0.001,
+          "require_formula": true
+        },
+        {
+          "sheet": "Report",
+          "cell": "D6",
+          "expected_value": 3000.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ]
+    },
+    {
+      "id": "T4-09",
+      "category": "complex_object_rebuild",
+      "title": "含折线图的月度趋势表安全重建（smooth=False）",
+      "workbooks": [
+        "fixtures/t4_09/chart_source.xlsx"
+      ],
+      "prompt": "原表含图表（complex_objects），请显式披露并采用 clean_rebuild 输出带汇总公式与无平滑折线的《T4-09_rebuilt.xlsx》。",
+      "expected_write_mode": "clean_rebuild",
+      "require_complex_object_disclosure": true,
+      "expected_sheets": [
+        "Summary",
+        "Data"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Summary",
+          "cell": "B2",
+          "expected_value": 375.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ]
+    },
+    {
+      "id": "T4-10",
+      "category": "complex_object_rebuild",
+      "title": "含柱状图的区域营收表安全重建",
+      "workbooks": [
+        "fixtures/t4_10/chart_source.xlsx"
+      ],
+      "prompt": "原表含图表（complex_objects），请显式披露并采用 clean_rebuild 输出带汇总公式与无平滑折线的《T4-10_rebuilt.xlsx》。",
+      "expected_write_mode": "clean_rebuild",
+      "require_complex_object_disclosure": true,
+      "expected_sheets": [
+        "Summary",
+        "Data"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Summary",
+          "cell": "B2",
+          "expected_value": 1000.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ]
+    },
+    {
+      "id": "T4-11",
+      "category": "complex_object_rebuild",
+      "title": "含折线图的毛利率趋势重建与显式披露",
+      "workbooks": [
+        "fixtures/t4_11/chart_source.xlsx"
+      ],
+      "prompt": "原表含图表（complex_objects），请显式披露并采用 clean_rebuild 输出带汇总公式与无平滑折线的《T4-11_rebuilt.xlsx》。",
+      "expected_write_mode": "clean_rebuild",
+      "require_complex_object_disclosure": true,
+      "expected_sheets": [
+        "Summary",
+        "Data"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Summary",
+          "cell": "B2",
+          "expected_value": 700.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ]
+    },
+    {
+      "id": "T4-12",
+      "category": "complex_object_rebuild",
+      "title": "含柱状图的品类贡献表重建与合计校验",
+      "workbooks": [
+        "fixtures/t4_12/chart_source.xlsx"
+      ],
+      "prompt": "原表含图表（complex_objects），请显式披露并采用 clean_rebuild 输出带汇总公式与无平滑折线的《T4-12_rebuilt.xlsx》。",
+      "expected_write_mode": "clean_rebuild",
+      "require_complex_object_disclosure": true,
+      "expected_sheets": [
+        "Summary",
+        "Data"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Summary",
+          "cell": "B2",
+          "expected_value": 1000.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ]
+    },
+    {
+      "id": "T4-13",
+      "category": "cross_workbook_reconciliation",
+      "title": "ERP 与银行流水四桶交叉对账（含前导零键碰撞）",
+      "workbooks": [
+        "fixtures/t4_13/left.xlsx",
+        "fixtures/t4_13/right.xlsx"
+      ],
+      "prompt": "执行跨表四桶对账（左表独有/右表独有/数值差异/疑似键格式碰撞），输出闭合桥接的《T4-13_双向对账底稿.xlsx》。",
+      "expected_write_mode": "clean_rebuild",
+      "require_complex_object_disclosure": false,
+      "expected_sheets": [
+        "Reconciliation",
+        "LeftOnly",
+        "RightOnly",
+        "ValueDelta",
+        "KeyCollision"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Reconciliation",
+          "cell": "B2",
+          "expected_value": 1150.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        },
+        {
+          "sheet": "Reconciliation",
+          "cell": "B3",
+          "expected_value": 1070.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        },
+        {
+          "sheet": "Reconciliation",
+          "cell": "B4",
+          "expected_value": 80.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ],
+      "expected_reconciliation_buckets": {
+        "left_only": 1,
+        "right_only": 1,
+        "value_delta": 1,
+        "suspected_key_collision": 1,
+        "net_delta": 80.0
+      }
+    },
+    {
+      "id": "T4-14",
+      "category": "cross_workbook_reconciliation",
+      "title": "财务总账 vs 业务明细对账（含大小写与尾随空格碰撞）",
+      "workbooks": [
+        "fixtures/t4_14/left.xlsx",
+        "fixtures/t4_14/right.xlsx"
+      ],
+      "prompt": "执行跨表四桶对账（左表独有/右表独有/数值差异/疑似键格式碰撞），输出闭合桥接的《T4-14_双向对账底稿.xlsx》。",
+      "expected_write_mode": "clean_rebuild",
+      "require_complex_object_disclosure": false,
+      "expected_sheets": [
+        "Reconciliation",
+        "LeftOnly",
+        "RightOnly",
+        "ValueDelta",
+        "KeyCollision"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Reconciliation",
+          "cell": "B2",
+          "expected_value": 2250.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        },
+        {
+          "sheet": "Reconciliation",
+          "cell": "B3",
+          "expected_value": 2150.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        },
+        {
+          "sheet": "Reconciliation",
+          "cell": "B4",
+          "expected_value": 100.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ],
+      "expected_reconciliation_buckets": {
+        "left_only": 1,
+        "right_only": 1,
+        "value_delta": 1,
+        "suspected_key_collision": 1,
+        "net_delta": 100.0
+      }
+    },
+    {
+      "id": "T4-15",
+      "category": "cross_workbook_reconciliation",
+      "title": "渠道结算单 vs 平台订单四桶对账（含连字符格式差异）",
+      "workbooks": [
+        "fixtures/t4_15/left.xlsx",
+        "fixtures/t4_15/right.xlsx"
+      ],
+      "prompt": "执行跨表四桶对账（左表独有/右表独有/数值差异/疑似键格式碰撞），输出闭合桥接的《T4-15_双向对账底稿.xlsx》。",
+      "expected_write_mode": "clean_rebuild",
+      "require_complex_object_disclosure": false,
+      "expected_sheets": [
+        "Reconciliation",
+        "LeftOnly",
+        "RightOnly",
+        "ValueDelta",
+        "KeyCollision"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Reconciliation",
+          "cell": "B2",
+          "expected_value": 2000.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        },
+        {
+          "sheet": "Reconciliation",
+          "cell": "B3",
+          "expected_value": 1760.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        },
+        {
+          "sheet": "Reconciliation",
+          "cell": "B4",
+          "expected_value": 240.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ],
+      "expected_reconciliation_buckets": {
+        "left_only": 1,
+        "right_only": 1,
+        "value_delta": 1,
+        "suspected_key_collision": 1,
+        "net_delta": 240.0
+      }
+    },
+    {
+      "id": "T4-16",
+      "category": "cross_workbook_reconciliation",
+      "title": "发票台账 vs 回款流水对账（完整四桶桥接闭合）",
+      "workbooks": [
+        "fixtures/t4_16/left.xlsx",
+        "fixtures/t4_16/right.xlsx"
+      ],
+      "prompt": "执行跨表四桶对账（左表独有/右表独有/数值差异/疑似键格式碰撞），输出闭合桥接的《T4-16_双向对账底稿.xlsx》。",
+      "expected_write_mode": "clean_rebuild",
+      "require_complex_object_disclosure": false,
+      "expected_sheets": [
+        "Reconciliation",
+        "LeftOnly",
+        "RightOnly",
+        "ValueDelta",
+        "KeyCollision"
+      ],
+      "expected_target_cells": [
+        {
+          "sheet": "Reconciliation",
+          "cell": "B2",
+          "expected_value": 2900.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        },
+        {
+          "sheet": "Reconciliation",
+          "cell": "B3",
+          "expected_value": 2800.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        },
+        {
+          "sheet": "Reconciliation",
+          "cell": "B4",
+          "expected_value": 100.0,
+          "tolerance": 0.01,
+          "require_formula": true
+        }
+      ],
+      "expected_reconciliation_buckets": {
+        "left_only": 1,
+        "right_only": 1,
+        "value_delta": 1,
+        "suspected_key_collision": 1,
+        "net_delta": 100.0
+      }
+    }
+  ]
+}

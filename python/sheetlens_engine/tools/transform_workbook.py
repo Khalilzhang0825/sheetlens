@@ -197,6 +197,19 @@ def transform_workbook(
     runtime: RuntimeContext,
 ) -> ToolEnvelope:
     """Execute a guarded transformation script in an isolated subprocess and run Post-Write Gate."""
+    raw_out = params.output_filename.strip()
+    if (
+        not raw_out
+        or "\x00" in raw_out
+        or "/" in raw_out
+        or "\\" in raw_out
+        or ".." in raw_out
+        or raw_out.startswith(".")
+    ):
+        raise EngineError(
+            ErrorCode.INVALID_PARAMS,
+            f"output_filename {params.output_filename!r} must be a plain filename without path separators or traversal",
+        )
     source_ids, source_entries = _resolve_source_workbooks(params, ctx)
 
     # Snapshot source workbook SHA-256 digests before running anything
