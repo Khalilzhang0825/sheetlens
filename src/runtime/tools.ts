@@ -48,6 +48,7 @@ export interface SheetLensToolDeps {
   includePlanTool?: boolean;
   playbookRegistry?: PlaybookRegistry;
   onPlaybookLoaded?: (doc: PlaybookDocument) => void | Promise<void>;
+  extraTools?: readonly AgentTool<any, SheetLensToolDetails>[];
 }
 
 export interface SheetLensToolDetails {
@@ -468,6 +469,9 @@ export function createSheetLensTools(deps: SheetLensToolDeps): AgentTool<any, Sh
     }
     if (deps.playbookRegistry && deps.playbookRegistry.size > 0) {
       extras.push(createLoadPlaybookTool(deps.playbookRegistry, deps.onPlaybookLoaded));
+    }
+    if (deps.extraTools && deps.extraTools.length > 0) {
+      extras.push(...deps.extraTools);
     }
     if (extras.length > 0) {
       return [...selected, ...extras];

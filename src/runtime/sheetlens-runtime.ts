@@ -67,6 +67,15 @@ import {
   type PlaybookDocument,
   type PlaybookRegistry,
 } from "./playbooks.js";
+import type { ReferenceStyleInput, ReferenceStyleSummary } from "./report-bundle.js";
+import {
+  createGenerateReportTool,
+  DEFAULT_REPORT_DESIGNER_MAX_STEPS,
+  GENERATE_REPORT_TOOL_NAME,
+  type ActiveRecipeHook,
+  type GenerateReportParams,
+  type ReportHtmlVerifier,
+} from "./report-designer.js";
 import {
   buildResumedContextMessages,
   computeFileSha256Safe,
@@ -102,7 +111,7 @@ export const INTERACTIVE_COMMUNICATION_GUIDANCE = `User-Facing Communication & F
    - Use \`## 异常与风险提醒\` (or \`## Anomalies & Data Risks\`) when hidden rows, subtotal mismatches, missing values, formula errors, or outliers were spotted.
    - Use \`## 建议与后续操作\` (or \`## Next Steps\`) with concise actionable recommendations.
 3. Everyday Clarification Prompts: Whenever you call request_clarification, explain clearly in plain business terms: (a) what exact numbers or anomaly you found in which sheet/row, (b) what business rule you need the user to confirm, and (c) how each option affects the final result—so a non-technical user can decide immediately.
-4. Executive HTML Report Export: Whenever the user asks for an HTML report or shareable briefing, invoke export_deliverable(format="html_report") with a clear conclusion-driven title, 2-4 high-signal kpi_cards, and well-structured sections pairing tables with honest bar/line charts (all values bound via {{q_XX[row].col}} slots).`;
+4. Executive HTML Report Export: Whenever the user asks for a custom HTML report, briefing, or executive deck, invoke \`generate_report\` with verified \`query_ids\`, audience, 3 headline conclusions, and planned charts (it automatically runs Outline-First confirmation on open-ended requests and drives the isolated Report Designer subagent). Use \`export_deliverable\` for CSV/XLSX/annotated copies or legacy fixed-schema exports.`;
 
 export type ThinkingLevelOption = ThinkingLevel | "auto";
 export type SheetLensRuntimeMode = "interactive" | "eval";
@@ -169,6 +178,15 @@ export interface SheetLensRuntimeOptions {
   playbooksDir?: string;
   builtinPlaybooksDir?: string;
   preloadPlaybooks?: string[];
+  enableReportDesigner?: boolean;
+  reportModel?: Model<Api>;
+  reportStreamFn?: StreamFn;
+  reportGetApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
+  reportMaxSteps?: number;
+  reportHtmlVerifier?: ReportHtmlVerifier;
+  activeRecipe?: ActiveRecipeHook;
+  referenceStyle?: ReferenceStyleInput | ReferenceStyleSummary;
+  onReportDesignerEvent?: (event: AgentEvent) => void | Promise<void>;
   workspaceRoot?: string;
   systemPrompt?: string;
   getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
@@ -325,6 +343,7 @@ export class SheetLensRuntime {
   readonly enablePlanTool: boolean;
   readonly enableMemory: boolean;
   readonly enablePlaybooks: boolean;
+  readonly enableReportDesigner: boolean;
   readonly playbookRegistry: PlaybookRegistry;
   effectiveThinkingLevel: ThinkingLevel;
   readonly ledger: SessionLedger;
@@ -353,6 +372,14 @@ export class SheetLensRuntime {
   private readonly criticSystemPrompt?: string;
   private readonly getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
   private readonly onCriticEvent?: (event: AgentEvent) => void | Promise<void>;
+  private readonly onReportDesignerEvent?: (event: AgentEvent) => void | Promise<void>;
+  private reportModel: Model<Api>;
+  private reportStreamFn: StreamFn;
+  private reportGetApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
+  private readonly reportMaxSteps: number;
+  private reportHtmlVerifier?: ReportHtmlVerifier;
+  private activeRecipe?: ActiveRecipeHook;
+  private referenceStyle?: ReferenceStyleInput | ReferenceStyleSummary;
   private readonly runtimeListeners = new Set<(event: SheetLensRuntimeEvent) => void | Promise<void>>();
   private readonly memoryDir: string;
   private readonly workspaceRoot?: string;
@@ -384,6 +411,7 @@ export class SheetLensRuntime {
     this.enablePlanTool = options.enablePlanTool ?? this.mode === "interactive";
     this.enableMemory = options.enableMemory ?? this.mode === "interactive";
     this.enablePlaybooks = options.enablePlaybooks ?? this.mode === "interactive";
+    this.enableReportDesigner = options.enableReportDesigner ?? this.mode === "interactive";
     this.playbookRegistry = this.enablePlaybooks
       ? discoverPlaybooks({
           builtinDir: options.builtinPlaybooksDir,
@@ -464,6 +492,14 @@ export class SheetLensRuntime {
     this.criticMaxSteps = options.criticMaxSteps ?? DEFAULT_CRITIC_MAX_STEPS;
     this.criticSystemPrompt = options.criticSystemPrompt;
     this.getApiKey = options.getApiKey;
+    this.reportModel = options.reportModel ?? this.primaryModel;
+    this.reportStreamFn = options.reportStreamFn ?? options.streamFn;
+    this.reportGetApiKey = options.reportGetApiKey ?? options.getApiKey;
+    this.reportMaxSteps = options.reportMaxSteps ?? DEFAULT_REPORT_DESIGNER_MAX_STEPS;
+    this.reportHtmlVerifier = options.reportHtmlVerifier;
+    this.activeRecipe = options.activeRecipe;
+    this.referenceStyle = options.referenceStyle;
+    this.onReportDesignerEvent = options.onReportDesignerEvent;
     this.effectiveThinkingLevel = resolveEffectiveThinkingLevel(
       options.thinkingLevel,
       this.primaryModel,
@@ -486,6 +522,29 @@ export class SheetLensRuntime {
       workbookPath: this.workbookPath,
     });
 
+    const extraRuntimeTools = this.enableReportDesigner
+      ? [
+          createGenerateReportTool({
+            ledger: this.ledger,
+            sessionDir: this.sessionDir,
+            clarificationHandler: this.clarificationHandler,
+            playbookRegistry: this.enablePlaybooks ? this.playbookRegistry : undefined,
+            getModel: () => this.reportModel,
+            getStreamFn: () => this.reportStreamFn,
+            getApiKey: () => this.reportGetApiKey,
+            getThinkingLevel: () => this.effectiveThinkingLevel,
+            getMaxSteps: () => this.reportMaxSteps,
+            getVerifier: () => this.reportHtmlVerifier,
+            getActiveRecipe: () => this.activeRecipe,
+            getReferenceStyle: () => this.referenceStyle,
+            onStageEvent: async (ev) => {
+              await this.emitRuntimeEvent(ev);
+            },
+            onDesignerEvent: this.onReportDesignerEvent,
+          }),
+        ]
+      : [];
+
     const tools = createSheetLensTools({
       supervisor: this.supervisor,
       ledger: this.ledger,
@@ -495,6 +554,7 @@ export class SheetLensRuntime {
       onPlaybookLoaded: async (doc) => {
         await this.recordPlaybookLoaded(doc, "tool");
       },
+      extraTools: extraRuntimeTools,
     });
 
     const basePrompt = options.systemPrompt ?? DEFAULT_ANALYST_SYSTEM_PROMPT;
@@ -748,6 +808,36 @@ export class SheetLensRuntime {
       this.pendingPreloadPlaybooks.push(doc.meta.name);
     }
     return doc;
+  }
+
+  setActiveRecipe(recipe: ActiveRecipeHook | undefined): void {
+    this.activeRecipe = recipe;
+  }
+
+  getActiveRecipe(): ActiveRecipeHook | undefined {
+    return this.activeRecipe;
+  }
+
+  setReferenceStyle(style: ReferenceStyleInput | ReferenceStyleSummary | undefined): void {
+    this.referenceStyle = style;
+  }
+
+  getReferenceStyle(): ReferenceStyleInput | ReferenceStyleSummary | undefined {
+    return this.referenceStyle;
+  }
+
+  setReportModelOverride(override: {
+    model?: Model<Api>;
+    streamFn?: StreamFn;
+    getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
+  }): void {
+    if (override.model) this.reportModel = override.model;
+    if (override.streamFn) this.reportStreamFn = override.streamFn;
+    if (override.getApiKey !== undefined) this.reportGetApiKey = override.getApiKey;
+  }
+
+  setReportHtmlVerifier(verifier: ReportHtmlVerifier | undefined): void {
+    this.reportHtmlVerifier = verifier;
   }
 
   rememberCaliber(note: string, caliberType = "manual"): { path: string; entry: string } {
@@ -1025,7 +1115,9 @@ export class SheetLensRuntime {
     // existing verified figures without normalizing any new tables.
     if (isFollowUp && this.ledger.criticVerdicts.length > 0) {
       const normalizedNew = this.turnToolsCalled.has("normalize_region");
-      const exported = this.turnToolsCalled.has("export_deliverable");
+      const exported =
+        this.turnToolsCalled.has("export_deliverable") ||
+        this.turnToolsCalled.has(GENERATE_REPORT_TOOL_NAME);
       const queried = this.turnToolsCalled.has("query_canonical");
       if ((exported && !normalizedNew) || (!normalizedNew && !queried)) {
         return false;
@@ -1646,6 +1738,26 @@ export class SheetLensRuntime {
             reason: `${ERROR_CODES.UNKNOWN_QUERY_ID}: html_report references unknown query_id(s): ${unknownIds.join(", ")}. Run query_canonical first.`,
           };
         }
+      }
+      return undefined;
+    }
+
+    // (e) Unknown query_id guard for generate_report
+    if (toolName === GENERATE_REPORT_TOOL_NAME) {
+      const p = (args ?? {}) as Partial<GenerateReportParams>;
+      const queryIds = Array.isArray(p.query_ids) ? p.query_ids : [];
+      if (queryIds.length === 0) {
+        return {
+          block: true,
+          reason: `${ERROR_CODES.INVALID_PARAMS}: generate_report requires at least one verified query_id in query_ids[].`,
+        };
+      }
+      const unknownIds = queryIds.filter((qid) => !this.ledger.hasQueryId(qid));
+      if (unknownIds.length > 0) {
+        return {
+          block: true,
+          reason: `${ERROR_CODES.UNKNOWN_QUERY_ID}: generate_report references unknown query_id(s): ${unknownIds.join(", ")}. Run query_canonical first.`,
+        };
       }
       return undefined;
     }
