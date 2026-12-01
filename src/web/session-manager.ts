@@ -475,6 +475,17 @@ export class WebSessionManager {
             ...(rtEvent.focus ? { focus: rtEvent.focus } : {}),
           });
           break;
+        case "report_stage":
+          emitEvent("report_stage", {
+            stage: rtEvent.stage,
+            status: rtEvent.status,
+            ...(rtEvent.detail ? { detail: rtEvent.detail } : {}),
+            ...(rtEvent.attempt !== undefined ? { attempt: rtEvent.attempt } : {}),
+            ...(rtEvent.modelId ? { modelId: rtEvent.modelId } : {}),
+            ...(rtEvent.artifactPath ? { artifactPath: rtEvent.artifactPath } : {}),
+            timestamp: rtEvent.timestamp,
+          });
+          break;
       }
     };
 
