@@ -8,12 +8,14 @@ import {
   ERROR_CODES,
   type ClarificationOption,
   type CriticVerdictRecord,
+  type DeliverableGridData,
   type InspectWorkbookData,
   type PlanSnapshot,
   type RecalcStatus,
   type SheetMap,
   type ToolEnvelope,
   type ViewportSliceData,
+  type WorkbookDiffData,
   type WorkbookEntryInfo,
 } from "../contracts.js";
 import { resolveCliModelAndStream } from "../cli/model-resolver.js";
@@ -23,6 +25,11 @@ import {
 } from "../runtime/clarification.js";
 import type { SheetLensRuntimeEvent } from "../runtime/events.js";
 import type { MechanicalAuditTrailer, SessionLedger } from "../runtime/ledger.js";
+import {
+  distillReferenceStyle,
+  type ReferenceStyleInput,
+} from "../runtime/report-bundle.js";
+import { ReportVersionStore } from "../runtime/report-versions.js";
 import {
   normalizeLocale,
   presentCriticVerdict,
@@ -1841,7 +1848,7 @@ export class WebSessionManager {
 
   async getSheetWindow(
     sessionId: string,
-    params: { sheet: string; startRow: number; endRow: number },
+    params: { workbookId?: string; sheet: string; startRow: number; endRow: number },
   ): Promise<{ statusCode: number; body: ToolEnvelope<ViewportSliceData> | Record<string, unknown> }> {
     const session = await this.ensureActiveSession(sessionId);
     if (!session) {
@@ -1867,15 +1874,394 @@ export class WebSessionManager {
     }
 
     const envelope = await session.runtime.supervisor.viewportSlice({
+      ...(params.workbookId ? { workbook_id: params.workbookId } : {}),
       sheet: params.sheet,
       start_row: params.startRow,
       end_row: params.endRow,
     });
     if (envelope.status !== "ok") {
-      const code = envelope.error_code === ERROR_CODES.SHEET_NOT_FOUND ? 404 : 400;
+      const code =
+        envelope.error_code === ERROR_CODES.SHEET_NOT_FOUND ||
+        envelope.error_code === ERROR_CODES.WORKBOOK_NOT_FOUND
+          ? 404
+          : 400;
       return { statusCode: code, body: envelope };
     }
     return { statusCode: 200, body: envelope };
+  }
+
+  /**
+   * M3 Tri-Linked Canvas: reads a Derived Workbook strictly confined in `<sessionDir>/deliverables/`
+   * via Python Hybrid OOXML `_deliverable_grid` returning formula, cached_value, display_value, and recalc_status.
+   */
+  async getDeliverableGrid(
+    sessionId: string,
+    rawFilename: string,
+    params: { sheet?: string; offset?: number; limit?: number } = {},
+  ): Promise<{ statusCode: number; body: Record<string, unknown> }> {
+    const resolved = this.resolveDeliverableFile(sessionId, rawFilename);
+    if (!resolved.ok) {
+      return { statusCode: resolved.statusCode, body: { error: resolved.error } };
+    }
+    const session = await this.ensureActiveSession(sessionId);
+    if (!session) {
+      return { statusCode: 404, body: { error: "Session not found", code: "SESSION_NOT_FOUND" } };
+    }
+
+    const offset = params.offset ?? 0;
+    const limit = params.limit ?? 100;
+    if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1) {
+      return {
+        statusCode: 400,
+        body: {
+          error: "Invalid offset or limit (must be integers with offset >= 0 and limit >= 1)",
+          code: ERROR_CODES.INVALID_PARAMS,
+        },
+      };
+    }
+
+    const env: ToolEnvelope<DeliverableGridData> = await session.runtime.supervisor.deliverableGrid({
+      filename: resolved.filename,
+      ...(params.sheet ? { sheet: params.sheet } : {}),
+      offset,
+      limit,
+    });
+    session.lastActiveAt = Date.now();
+    if (env.status !== "ok" || !env.data) {
+      const code =
+        env.error_code === ERROR_CODES.WORKBOOK_NOT_FOUND ||
+        env.error_code === ERROR_CODES.SHEET_NOT_FOUND
+          ? 404
+          : 400;
+      return { statusCode: code, body: { error: env.error_code ?? "Grid read failed", envelope: env } };
+    }
+    return {
+      statusCode: 200,
+      body: {
+        ...env.data,
+        gates_and_traps: env.gates_and_traps,
+      },
+    };
+  }
+
+  /**
+   * M3 Tri-Linked Canvas: returns business-grade `Workbook Diff` and attached 4-bucket
+   * `Reconciliation Summary` JSON for a Derived Workbook in `<sessionDir>/deliverables/`.
+   */
+  async getDeliverableDiff(
+    sessionId: string,
+    rawFilename: string,
+    params: { recompute?: boolean; baseWorkbookId?: string } = {},
+  ): Promise<{ statusCode: number; body: Record<string, unknown> }> {
+    const resolved = this.resolveDeliverableFile(sessionId, rawFilename);
+    if (!resolved.ok) {
+      return { statusCode: resolved.statusCode, body: { error: resolved.error } };
+    }
+    const session = await this.ensureActiveSession(sessionId);
+    if (!session) {
+      return { statusCode: 404, body: { error: "Session not found", code: "SESSION_NOT_FOUND" } };
+    }
+
+    const env: ToolEnvelope<WorkbookDiffData> = await session.runtime.workbookDiff({
+      filename: resolved.filename,
+      ...(params.recompute ? { recompute: true } : {}),
+      ...(params.baseWorkbookId ? { base_workbook_id: params.baseWorkbookId } : {}),
+    });
+    session.lastActiveAt = Date.now();
+    if (env.status !== "ok" || !env.data) {
+      const code = env.error_code === ERROR_CODES.WORKBOOK_NOT_FOUND ? 404 : 400;
+      return { statusCode: code, body: { error: env.error_code ?? "Diff failed", envelope: env } };
+    }
+    const diff = env.data;
+    return {
+      statusCode: 200,
+      body: {
+        filename: resolved.filename,
+        diff,
+        reconciliation_summary: diff.reconciliation_summary ?? null,
+      },
+    };
+  }
+
+  /**
+   * Lists immutable Evidence Report snapshots (`v1`, `v2`, ...) for a session.
+   */
+  listReportVersions(sessionId: string): { statusCode: number; body: Record<string, unknown> } {
+    const session = this.sessions.get(sessionId);
+    if (session) {
+      const manifest = session.runtime.reportVersions.getManifest();
+      return {
+        statusCode: 200,
+        body: {
+          sessionId,
+          activeVersion: manifest.activeVersion,
+          versions: manifest.versions,
+        },
+      };
+    }
+    try {
+      const bundle = this.sessionStore.loadSession(sessionId);
+      if (!bundle) {
+        return { statusCode: 404, body: { error: "Session not found", code: "SESSION_NOT_FOUND" } };
+      }
+      const store = new ReportVersionStore(bundle.sessionDir);
+      const manifest = store.getManifest();
+      return {
+        statusCode: 200,
+        body: {
+          sessionId,
+          activeVersion: manifest.activeVersion,
+          versions: manifest.versions,
+        },
+      };
+    } catch {
+      return { statusCode: 404, body: { error: "Session not found", code: "SESSION_NOT_FOUND" } };
+    }
+  }
+
+  /**
+   * Rolls back the active Evidence Report version to an earlier immutable snapshot with zero LLM calls.
+   */
+  async rollbackReportVersion(
+    sessionId: string,
+    rawVersion: string,
+  ): Promise<{ statusCode: number; body: Record<string, unknown> }> {
+    const match = rawVersion.trim().match(/^v?(\d+)$/i);
+    if (!match) {
+      return {
+        statusCode: 400,
+        body: {
+          error: `Invalid report version '${rawVersion}' (expected positive integer or 'vN')`,
+          code: ERROR_CODES.INVALID_PARAMS,
+        },
+      };
+    }
+    const version = Number(match[1]);
+    if (!Number.isInteger(version) || version < 1) {
+      return {
+        statusCode: 400,
+        body: { error: "Report version must be >= 1", code: ERROR_CODES.INVALID_PARAMS },
+      };
+    }
+
+    const session = await this.ensureActiveSession(sessionId);
+    if (!session) {
+      return { statusCode: 404, body: { error: "Session not found", code: "SESSION_NOT_FOUND" } };
+    }
+
+    try {
+      const rolled = session.runtime.rollbackReportVersion(version);
+      const manifest = session.runtime.reportVersions.getManifest();
+      session.lastActiveAt = Date.now();
+      session.emitEvent("report_rolled_back", {
+        sessionId: session.sessionId,
+        version: rolled.version,
+        activeVersion: manifest.activeVersion,
+        filename: rolled.filename,
+        title: rolled.title,
+      });
+      return {
+        statusCode: 200,
+        body: {
+          ok: true,
+          sessionId: session.sessionId,
+          activeVersion: manifest.activeVersion,
+          version: rolled.version,
+          filename: rolled.filename,
+          title: rolled.title,
+          timestamp: rolled.timestamp,
+          html: rolled.html,
+          versions: manifest.versions,
+        },
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isNotFound = /not found|missing on disk/i.test(msg);
+      return {
+        statusCode: isNotFound ? 404 : 400,
+        body: { error: msg, code: ERROR_CODES.INVALID_PARAMS },
+      };
+    }
+  }
+
+  /**
+   * Distills an uploaded reference HTML/text/screenshot description into a compact 5-token
+   * `ReferenceStyleSummary` and attaches it to the session runtime.
+   */
+  async setReferenceStyle(
+    sessionId: string,
+    input: Partial<ReferenceStyleInput> & { filename?: string },
+  ): Promise<{ statusCode: number; body: Record<string, unknown> }> {
+    const session = await this.ensureActiveSession(sessionId);
+    if (!session) {
+      return { statusCode: 404, body: { error: "Session not found", code: "SESSION_NOT_FOUND" } };
+    }
+    const content = typeof input.content === "string" ? input.content : "";
+    if (!content.trim()) {
+      return {
+        statusCode: 400,
+        body: { error: "Missing required reference style 'content'", code: ERROR_CODES.INVALID_PARAMS },
+      };
+    }
+    const rawKind = String(input.kind ?? "text").trim().toLowerCase();
+    const kind: ReferenceStyleInput["kind"] =
+      rawKind === "html"
+        ? "html"
+        : rawKind === "screenshot_description" || rawKind === "screenshot"
+          ? "screenshot_description"
+          : "text";
+
+    const summary = distillReferenceStyle({
+      kind,
+      content,
+      ...(input.label || input.filename ? { label: input.label ?? input.filename } : {}),
+    });
+    session.runtime.setReferenceStyle(summary);
+    session.lastActiveAt = Date.now();
+    session.emitEvent("reference_style_updated", {
+      sessionId: session.sessionId,
+      referenceStyle: summary,
+    });
+    return {
+      statusCode: 200,
+      body: {
+        ok: true,
+        sessionId: session.sessionId,
+        referenceStyle: summary,
+      },
+    };
+  }
+
+  /**
+   * Resolves full Cell Provenance for a query (`q_01`, ...) so the Source Grid can immediately
+   * switch workbooks/sheets and color-code participating rows, excluded subtotals, and hidden rows.
+   */
+  getQueryProvenance(
+    sessionId: string,
+    queryId: string,
+  ): { statusCode: number; body: Record<string, unknown> } {
+    const session = this.sessions.get(sessionId);
+    let ledger: SessionLedger | null = session?.runtime.ledger ?? null;
+    if (!ledger) {
+      try {
+        ledger = this.sessionStore.loadSession(sessionId)?.ledger ?? null;
+      } catch (err) {
+        console.warn(
+          `[SheetLens] Failed to load session '${sessionId}' while resolving provenance:`,
+          err instanceof Error ? err.message : String(err),
+        );
+        ledger = null;
+      }
+    }
+    if (!ledger) {
+      return { statusCode: 404, body: { error: "Session not found", code: "SESSION_NOT_FOUND" } };
+    }
+
+    const q = ledger.executedQueries.get(queryId);
+    if (!q) {
+      return {
+        statusCode: 404,
+        body: { error: `Query '${queryId}' not found in session ledger`, code: "QUERY_NOT_FOUND" },
+      };
+    }
+
+    const prov = q.provenance;
+    const primaryTableId = q.table_ids[0] ?? prov?.tables?.[0] ?? null;
+    const tableRec = primaryTableId ? ledger.activeTables.get(primaryTableId) : undefined;
+
+    const participatingRowSet = new Set<number>();
+    const highlightCells = new Set<string>();
+    let targetWorkbookId: string =
+      tableRec?.workbook_id ??
+      (primaryTableId && prov?.workbooks?.[primaryTableId]) ??
+      "wb_01";
+    let targetSheet: string = tableRec?.sheet ?? "";
+
+    if (prov?.exact_cells) {
+      for (const group of prov.exact_cells) {
+        if (group.workbook_id && !targetWorkbookId) targetWorkbookId = group.workbook_id;
+        if (group.sheet && !targetSheet) targetSheet = group.sheet;
+        for (const cell of group.cells ?? []) {
+          highlightCells.add(cell);
+          const m = cell.match(/(\d+)$/);
+          if (m) participatingRowSet.add(Number(m[1]));
+        }
+      }
+    }
+    if (prov?.group_ranges) {
+      for (const grp of prov.group_ranges) {
+        if (grp.workbook_id && !targetWorkbookId) targetWorkbookId = grp.workbook_id;
+        if (grp.sheet && !targetSheet) targetSheet = grp.sheet;
+        if (Array.isArray(grp.row_ranges)) {
+          for (const pair of grp.row_ranges) {
+            if (Array.isArray(pair) && pair.length >= 2) {
+              const lo = Number(pair[0]);
+              const hi = Number(pair[1]);
+              const capHi = Math.min(hi, lo + 2000);
+              for (let r = lo; r <= capHi; r++) {
+                participatingRowSet.add(r);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const excludedSummaryRows =
+      (prov?.excluded_summary_rows && prov.excluded_summary_rows.length > 0
+        ? prov.excluded_summary_rows
+        : (tableRec?.excluded_summary_rows ?? []).map((s) => ({
+            workbook_id: tableRec?.workbook_id ?? targetWorkbookId,
+            table_id: tableRec?.table_id ?? primaryTableId ?? "",
+            sheet: tableRec?.sheet ?? targetSheet,
+            row: s.row,
+            level: s.level,
+          }))) ?? [];
+
+    const excludedHiddenRows = new Set<number>();
+    for (const tid of q.table_ids) {
+      const t = ledger.activeTables.get(tid);
+      if (t) {
+        for (const hr of t.excluded_hidden_rows ?? []) {
+          excludedHiddenRows.add(hr);
+        }
+      }
+    }
+
+    const anomalyCells = new Set<string>();
+    for (const tid of q.table_ids) {
+      const t = ledger.activeTables.get(tid);
+      if (t) {
+        for (const gv of t.gate_verdicts ?? []) {
+          if (gv.verdict !== "PASS") {
+            for (const c of gv.cells ?? []) anomalyCells.add(c);
+          }
+        }
+      }
+    }
+
+    return {
+      statusCode: 200,
+      body: {
+        query_id: q.query_id,
+        sql: q.sql,
+        table_ids: q.table_ids,
+        columns: q.columns,
+        total_rows: q.total_rows,
+        preview_rows: q.preview_rows,
+        workbook_id: targetWorkbookId,
+        sheet: targetSheet,
+        granularity: prov?.granularity ?? "query_scoped",
+        exact_cells: prov?.exact_cells ?? null,
+        group_ranges: prov?.group_ranges ?? null,
+        participating_rows: [...participatingRowSet].sort((a, b) => a - b),
+        highlight_cells: [...highlightCells],
+        excluded_summary_rows: excludedSummaryRows,
+        excluded_hidden_rows: [...excludedHiddenRows].sort((a, b) => a - b),
+        anomaly_cells: [...anomalyCells],
+        query_traps: q.query_traps ?? [],
+      },
+    };
   }
 
   private listDeliverablesFromLedgerAndDir(
@@ -2006,8 +2392,17 @@ export class WebSessionManager {
       return { ok: false, statusCode: 403, error: "Path traversal outside deliverables directory forbidden" };
     }
 
-    if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+    if (!fs.existsSync(targetPath)) {
       return { ok: false, statusCode: 404, error: `Deliverable '${decoded}' not found` };
+    }
+    const lstat = fs.lstatSync(targetPath);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      return { ok: false, statusCode: 403, error: "Symlinks and non-file deliverables are forbidden" };
+    }
+    const realDeliverables = fs.realpathSync(deliverablesDir);
+    const realTarget = fs.realpathSync(targetPath);
+    if (!realTarget.startsWith(realDeliverables + path.sep)) {
+      return { ok: false, statusCode: 403, error: "Resolved deliverable escapes deliverables directory" };
     }
 
     const ext = path.extname(decoded).toLowerCase();
@@ -2148,6 +2543,7 @@ export class WebSessionManager {
     const tables: Record<string, unknown> = {};
     for (const [tid, t] of ledger.activeTables.entries()) {
       tables[tid] = {
+        workbook_id: t.workbook_id ?? "wb_01",
         table_id: t.table_id,
         sheet: t.sheet,
         source_range: t.source_range,
@@ -2200,6 +2596,7 @@ export class WebSessionManager {
         1,
       );
 
+      const reportManifest = session.runtime.reportVersions.getManifest();
       return {
         sessionId: session.sessionId,
         title: session.title,
@@ -2209,6 +2606,7 @@ export class WebSessionManager {
         activeModelId: session.runtime.agent.state.model.id,
         question: session.question,
         verify: session.verify,
+        verifyPolicy: session.verifyPolicy,
         locale: session.locale,
         turnCount,
         turnsUsed: session.result?.turnCount ?? session.runtime.currentTurnCount,
@@ -2224,6 +2622,9 @@ export class WebSessionManager {
         auditTrailer,
         ledger: this.buildLedgerView(session.runtime.ledger),
         deliverables: this.listDeliverables(session.sessionId),
+        reportVersions: reportManifest.versions,
+        activeReportVersion: reportManifest.activeVersion,
+        referenceStyle: session.runtime.getReferenceStyle() ?? null,
         pendingClarification,
         error: session.error ?? null,
       };

@@ -55,7 +55,7 @@ const VALID_THINKING_LEVELS = new Set([
   "xhigh",
 ]);
 
-const VALID_VERIFY_POLICIES = new Set(["off", "smart", "always"]);
+const VALID_VERIFY_POLICIES = new Set(["off", "smart", "always", "strict"]);
 
 class PayloadTooLargeError extends Error {
   readonly maxBytes: number;
@@ -78,6 +78,9 @@ function parseThinkingLevelOption(raw: unknown): ThinkingLevelOption | undefined
 function parseVerifyPolicyOption(raw: unknown): SheetLensVerifyPolicy | "off" | undefined {
   if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "strict") {
+    return "always";
+  }
   if (VALID_VERIFY_POLICIES.has(trimmed)) {
     return trimmed as SheetLensVerifyPolicy | "off";
   }
@@ -983,12 +986,18 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
           return;
         }
 
-        // 10. GET /api/sessions/:id/sheet-window -> Paginated read-only sheet rows via _viewport_slice
-        if (method === "GET" && subRoute === "sheet-window") {
+        // 10. GET /api/sessions/:id/sheet-window & /viewport -> Paginated read-only sheet rows via _viewport_slice
+        if (method === "GET" && (subRoute === "sheet-window" || subRoute === "viewport")) {
+          const workbookId = url.searchParams.get("workbook_id")?.trim() || undefined;
           const sheet = url.searchParams.get("sheet") ?? "";
           const startRow = Number(url.searchParams.get("start_row") ?? "1");
           const endRow = Number(url.searchParams.get("end_row") ?? "50");
-          const outcome = await manager.getSheetWindow(sessionId, { sheet, startRow, endRow });
+          const outcome = await manager.getSheetWindow(sessionId, {
+            ...(workbookId ? { workbookId } : {}),
+            sheet,
+            startRow,
+            endRow,
+          });
           if (outcome.statusCode === 200 && "data" in outcome.body && outcome.body.status === "ok") {
             const env = outcome.body;
             sendJson(res, 200, {
@@ -998,6 +1007,98 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
           } else {
             sendJson(res, outcome.statusCode, outcome.body);
           }
+          return;
+        }
+
+        // 10b. GET /api/sessions/:id/provenance/:queryId -> Cell Provenance & row highlighting metadata
+        const provMatch = subRoute.match(/^provenance\/([^/]+)$/);
+        if (method === "GET" && provMatch) {
+          const queryId = decodeURIComponent(provMatch[1]);
+          const outcome = manager.getQueryProvenance(sessionId, queryId);
+          sendJson(res, outcome.statusCode, outcome.body);
+          return;
+        }
+
+        // 10c. GET /api/sessions/:id/reports/versions -> List immutable Evidence Report snapshots
+        if (method === "GET" && subRoute === "reports/versions") {
+          const outcome = manager.listReportVersions(sessionId);
+          sendJson(res, outcome.statusCode, outcome.body);
+          return;
+        }
+
+        // 10d. POST /api/sessions/:id/reports/:version/rollback -> Zero-LLM rollback to immutable snapshot
+        const rollbackMatch = subRoute.match(/^reports\/([^/]+)\/rollback$/);
+        if (method === "POST" && rollbackMatch) {
+          const rawVersion = decodeURIComponent(rollbackMatch[1]);
+          const outcome = await manager.rollbackReportVersion(sessionId, rawVersion);
+          sendJson(res, outcome.statusCode, outcome.body);
+          return;
+        }
+
+        // 10e. POST /api/sessions/:id/reference-style -> Distill HTML/text/screenshot reference into 5-token summary
+        if (method === "POST" && subRoute === "reference-style") {
+          const contentType = String(req.headers["content-type"] ?? "");
+          const rawBody = await readRequestBody(req, Math.min(maxRequestBodyBytes, 10 * 1024 * 1024));
+          let kind: "html" | "text" | "screenshot_description" = "text";
+          let content = "";
+          let label: string | undefined;
+
+          if (contentType.toLowerCase().includes("multipart/form-data")) {
+            const parsed = parseMultipartFormData(rawBody, contentType);
+            const uploaded = parsed.files[0];
+            if (uploaded) {
+              content = uploaded.content.toString("utf8");
+              label = uploaded.filename;
+              kind = uploaded.filename.toLowerCase().endsWith(".html") || uploaded.filename.toLowerCase().endsWith(".htm")
+                ? "html"
+                : "text";
+            } else {
+              content = parsed.fields.content ?? parsed.fields.text ?? "";
+              label = parsed.fields.label;
+              const rawKind = (parsed.fields.kind ?? "text").toLowerCase();
+              if (rawKind === "html" || rawKind === "screenshot_description") {
+                kind = rawKind;
+              }
+            }
+          } else {
+            let payload: Record<string, unknown>;
+            try {
+              payload = JSON.parse(rawBody.toString("utf8") || "{}") as Record<string, unknown>;
+            } catch {
+              sendJson(res, 400, { error: "Invalid JSON body", code: ERROR_CODES.INVALID_JSON });
+              return;
+            }
+            content =
+              typeof payload.content === "string"
+                ? payload.content
+                : typeof payload.html === "string"
+                  ? payload.html
+                  : typeof payload.text === "string"
+                    ? payload.text
+                    : "";
+            label =
+              typeof payload.label === "string"
+                ? payload.label
+                : typeof payload.filename === "string"
+                  ? payload.filename
+                  : undefined;
+            const rawKind = String(
+              payload.kind ?? (typeof payload.html === "string" ? "html" : "text"),
+            ).toLowerCase();
+            kind =
+              rawKind === "html"
+                ? "html"
+                : rawKind === "screenshot_description" || rawKind === "screenshot"
+                  ? "screenshot_description"
+                  : "text";
+          }
+
+          const outcome = await manager.setReferenceStyle(sessionId, {
+            kind,
+            content,
+            ...(label ? { label } : {}),
+          });
+          sendJson(res, outcome.statusCode, outcome.body);
           return;
         }
 
@@ -1014,6 +1115,39 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
             sessionId,
             deliverables: manager.listDeliverables(sessionId),
           });
+          return;
+        }
+
+        // 11b. GET /api/sessions/:id/deliverables/:filename/grid -> Derived Workbook live grid with formulas
+        const delivGridMatch = subRoute.match(/^deliverables\/([^/]+)\/grid$/);
+        if (method === "GET" && delivGridMatch) {
+          const rawFilename = delivGridMatch[1];
+          const sheet = url.searchParams.get("sheet")?.trim() || undefined;
+          const offsetParam = url.searchParams.get("offset");
+          const limitParam = url.searchParams.get("limit");
+          const offset = offsetParam !== null ? Number(offsetParam) : 0;
+          const limit = limitParam !== null ? Number(limitParam) : 100;
+          const outcome = await manager.getDeliverableGrid(sessionId, rawFilename, {
+            ...(sheet ? { sheet } : {}),
+            offset,
+            limit,
+          });
+          sendJson(res, outcome.statusCode, outcome.body);
+          return;
+        }
+
+        // 11c. GET /api/sessions/:id/deliverables/:filename/diff -> Business Workbook Diff & 4-bucket Reconciliation Summary
+        const delivDiffMatch = subRoute.match(/^deliverables\/([^/]+)\/diff$/);
+        if (method === "GET" && delivDiffMatch) {
+          const rawFilename = delivDiffMatch[1];
+          const recompute =
+            url.searchParams.get("recompute") === "1" || url.searchParams.get("recompute") === "true";
+          const baseWorkbookId = url.searchParams.get("base_workbook_id")?.trim() || undefined;
+          const outcome = await manager.getDeliverableDiff(sessionId, rawFilename, {
+            recompute,
+            ...(baseWorkbookId ? { baseWorkbookId } : {}),
+          });
+          sendJson(res, outcome.statusCode, outcome.body);
           return;
         }
 
