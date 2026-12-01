@@ -72,12 +72,17 @@ import {
 import type { ReferenceStyleInput, ReferenceStyleSummary } from "./report-bundle.js";
 import {
   createGenerateReportTool,
+  createReviseReportTool,
+  createWorkerReportHtmlVerifier,
   DEFAULT_REPORT_DESIGNER_MAX_STEPS,
   GENERATE_REPORT_TOOL_NAME,
+  REVISE_REPORT_TOOL_NAME,
   type ActiveRecipeHook,
   type GenerateReportParams,
   type ReportHtmlVerifier,
+  type ReviseReportParams,
 } from "./report-designer.js";
+import { ReportVersionStore, type ReportVersionRecord } from "./report-versions.js";
 import {
   buildResumedContextMessages,
   computeFileSha256Safe,
@@ -113,7 +118,7 @@ export const INTERACTIVE_COMMUNICATION_GUIDANCE = `User-Facing Communication & F
    - Use \`## 异常与风险提醒\` (or \`## Anomalies & Data Risks\`) when hidden rows, subtotal mismatches, missing values, formula errors, or outliers were spotted.
    - Use \`## 建议与后续操作\` (or \`## Next Steps\`) with concise actionable recommendations.
 3. Everyday Clarification Prompts: Whenever you call request_clarification, explain clearly in plain business terms: (a) what exact numbers or anomaly you found in which sheet/row, (b) what business rule you need the user to confirm, and (c) how each option affects the final result—so a non-technical user can decide immediately.
-4. Executive HTML Report Export: Whenever the user asks for a custom HTML report, briefing, or executive deck, invoke \`generate_report\` with verified \`query_ids\`, audience, 3 headline conclusions, and planned charts (it automatically runs Outline-First confirmation on open-ended requests and drives the isolated Report Designer subagent). Use \`export_deliverable\` for CSV/XLSX/annotated copies or legacy fixed-schema exports.`;
+4. Executive HTML Report Export & Surgical Revision: Whenever the user asks for a custom HTML report, briefing, or executive deck, invoke \`generate_report\` with verified \`query_ids\`, audience, 3 headline conclusions, and planned charts (it automatically runs Outline-First confirmation on open-ended requests and drives the isolated Report Designer subagent). For follow-up tweaks to an existing generated report (colors, copy, layout, or extra charts), invoke \`revise_report\` directly on the latest snapshot instead of re-ingesting tables from scratch. Use \`export_deliverable\` for CSV/XLSX/annotated copies or legacy fixed-schema exports.`;
 
 export type ThinkingLevelOption = ThinkingLevel | "auto";
 export type SheetLensRuntimeMode = "interactive" | "eval";
@@ -375,6 +380,7 @@ export class SheetLensRuntime {
   readonly clarificationHandler: ClarificationHandler;
   readonly agent: Agent;
   readonly sessionStore?: SessionStore;
+  readonly reportVersions: ReportVersionStore;
 
   private readonly maxTurns: number;
   private readonly maxWriteRetries: number;
@@ -401,6 +407,7 @@ export class SheetLensRuntime {
   private reportGetApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
   private readonly reportMaxSteps: number;
   private reportHtmlVerifier?: ReportHtmlVerifier;
+  private readonly defaultWorkerReportVerifier: ReportHtmlVerifier;
   private activeRecipe?: ActiveRecipeHook;
   private referenceStyle?: ReferenceStyleInput | ReferenceStyleSummary;
   private readonly runtimeListeners = new Set<(event: SheetLensRuntimeEvent) => void | Promise<void>>();
@@ -546,27 +553,33 @@ export class SheetLensRuntime {
       sessionDir: this.sessionDir,
       workbookPath: this.workbookPath,
     });
+    this.reportVersions = new ReportVersionStore(this.sessionDir);
+    this.defaultWorkerReportVerifier = createWorkerReportHtmlVerifier(this.supervisor);
+
+    const reportToolDeps = {
+      ledger: this.ledger,
+      sessionDir: this.sessionDir,
+      versionStore: this.reportVersions,
+      clarificationHandler: this.clarificationHandler,
+      playbookRegistry: this.enablePlaybooks ? this.playbookRegistry : undefined,
+      getModel: () => this.reportModel,
+      getStreamFn: () => this.reportStreamFn,
+      getApiKey: () => this.reportGetApiKey,
+      getThinkingLevel: () => this.effectiveThinkingLevel,
+      getMaxSteps: () => this.reportMaxSteps,
+      getVerifier: () => this.reportHtmlVerifier ?? this.defaultWorkerReportVerifier,
+      getActiveRecipe: () => this.activeRecipe,
+      getReferenceStyle: () => this.referenceStyle,
+      onStageEvent: async (ev: Parameters<NonNullable<typeof options.onRuntimeEvent>>[0]) => {
+        await this.emitRuntimeEvent(ev);
+      },
+      onDesignerEvent: this.onReportDesignerEvent,
+    };
 
     const extraRuntimeTools = this.enableReportDesigner
       ? [
-          createGenerateReportTool({
-            ledger: this.ledger,
-            sessionDir: this.sessionDir,
-            clarificationHandler: this.clarificationHandler,
-            playbookRegistry: this.enablePlaybooks ? this.playbookRegistry : undefined,
-            getModel: () => this.reportModel,
-            getStreamFn: () => this.reportStreamFn,
-            getApiKey: () => this.reportGetApiKey,
-            getThinkingLevel: () => this.effectiveThinkingLevel,
-            getMaxSteps: () => this.reportMaxSteps,
-            getVerifier: () => this.reportHtmlVerifier,
-            getActiveRecipe: () => this.activeRecipe,
-            getReferenceStyle: () => this.referenceStyle,
-            onStageEvent: async (ev) => {
-              await this.emitRuntimeEvent(ev);
-            },
-            onDesignerEvent: this.onReportDesignerEvent,
-          }),
+          createGenerateReportTool(reportToolDeps),
+          createReviseReportTool(reportToolDeps),
         ]
       : [];
 
@@ -866,6 +879,22 @@ export class SheetLensRuntime {
     this.reportHtmlVerifier = verifier;
   }
 
+  listReportVersions(): ReportVersionRecord[] {
+    return this.reportVersions.listVersions();
+  }
+
+  getActiveReportVersion(): ReportVersionRecord | null {
+    return this.reportVersions.getActiveVersion();
+  }
+
+  getReportVersion(version: number): (ReportVersionRecord & { html: string }) | null {
+    return this.reportVersions.getVersion(version);
+  }
+
+  rollbackReportVersion(version: number): ReportVersionRecord & { html: string } {
+    return this.reportVersions.rollbackTo(version);
+  }
+
   rememberCaliber(note: string, caliberType = "manual"): { path: string; entry: string } {
     return appendCaliberMemory(note, {
       workbookMeta: this.ledger.workbookMeta,
@@ -1143,7 +1172,8 @@ export class SheetLensRuntime {
       const normalizedNew = this.turnToolsCalled.has("normalize_region");
       const exported =
         this.turnToolsCalled.has("export_deliverable") ||
-        this.turnToolsCalled.has(GENERATE_REPORT_TOOL_NAME);
+        this.turnToolsCalled.has(GENERATE_REPORT_TOOL_NAME) ||
+        this.turnToolsCalled.has(REVISE_REPORT_TOOL_NAME);
       const queried = this.turnToolsCalled.has("query_canonical");
       if ((exported && !normalizedNew) || (!normalizedNew && !queried)) {
         return false;
@@ -1829,6 +1859,20 @@ export class SheetLensRuntime {
         return {
           block: true,
           reason: `${ERROR_CODES.UNKNOWN_QUERY_ID}: generate_report references unknown query_id(s): ${unknownIds.join(", ")}. Run query_canonical first.`,
+        };
+      }
+      return undefined;
+    }
+
+    // (f) Unknown additional_query_ids guard for revise_report
+    if (toolName === REVISE_REPORT_TOOL_NAME) {
+      const p = (args ?? {}) as Partial<ReviseReportParams>;
+      const extraIds = Array.isArray(p.additional_query_ids) ? p.additional_query_ids : [];
+      const unknownIds = extraIds.filter((qid) => !this.ledger.hasQueryId(qid));
+      if (unknownIds.length > 0) {
+        return {
+          block: true,
+          reason: `${ERROR_CODES.UNKNOWN_QUERY_ID}: revise_report references unknown additional_query_id(s): ${unknownIds.join(", ")}. Run query_canonical first.`,
         };
       }
       return undefined;

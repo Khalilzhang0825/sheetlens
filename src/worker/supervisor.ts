@@ -47,6 +47,43 @@ export interface WorkerCallOptions {
   signal?: AbortSignal;
 }
 
+export interface VerifyReportHtmlWorkerParams {
+  html: string;
+  query_snapshots?: Array<Record<string, unknown>>;
+  artifact_path?: string;
+  run_visual_check?: boolean;
+}
+
+export interface VerifyReportHtmlWorkerIssue {
+  code: string;
+  severity: "error" | "warn";
+  message: string;
+  detail?: string | null;
+}
+
+export interface VerifyReportHtmlWorkerMetrics {
+  bound_metric_count: number;
+  kpi_count: number;
+  unbound_kpi_count: number;
+  svg_count: number;
+  has_design_plan: boolean;
+  has_print_css: boolean;
+  has_audit_appendix: boolean;
+  has_closing_html: boolean;
+  external_url_count: number;
+  byte_length: number;
+  visual_check: string;
+}
+
+export interface VerifyReportHtmlWorkerData {
+  passed: boolean;
+  status: "PASS" | "FAIL";
+  issues: VerifyReportHtmlWorkerIssue[];
+  visual_check: string;
+  metrics: VerifyReportHtmlWorkerMetrics;
+  artifact_path?: string | null;
+}
+
 export class WorkerError extends Error {
   readonly code: string;
   readonly stderrTail: string;
@@ -293,8 +330,11 @@ export class WorkerSupervisor {
         detail,
       });
     })()
-      .catch(() => {
-        // Surfaced on next call() via ensureStarted()
+      .catch((err: unknown) => {
+        // Record respawn error in stderr tail; surfaced on next call() via ensureStarted()
+        this.appendStderr(
+          `[supervisor] worker respawn failed: ${err instanceof Error ? err.message : String(err)}\n`,
+        );
       })
       .finally(() => {
         this.startPromise = undefined;
@@ -552,6 +592,18 @@ export class WorkerSupervisor {
   ): Promise<ToolEnvelope<PromoteWorkbookData>> {
     return this.call<PromoteWorkbookData>(
       "_promote_workbook",
+      params as unknown as Record<string, unknown>,
+      undefined,
+      options,
+    );
+  }
+
+  async verifyReportHtml(
+    params: VerifyReportHtmlWorkerParams,
+    options?: WorkerCallOptions,
+  ): Promise<ToolEnvelope<VerifyReportHtmlWorkerData>> {
+    return this.call<VerifyReportHtmlWorkerData>(
+      "_verify_report_html",
       params as unknown as Record<string, unknown>,
       undefined,
       options,

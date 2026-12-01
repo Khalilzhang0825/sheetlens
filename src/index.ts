@@ -11,6 +11,8 @@ export * from "./runtime/sql-tables.js";
 export * from "./runtime/tools.js";
 export * from "./runtime/playbooks.js";
 export * from "./runtime/report-bundle.js";
+export * from "./runtime/report-postprocess.js";
+export * from "./runtime/report-versions.js";
 export * from "./runtime/report-designer.js";
 export * from "./runtime/critic.js";
 export * from "./runtime/ssrf-guard.js";
