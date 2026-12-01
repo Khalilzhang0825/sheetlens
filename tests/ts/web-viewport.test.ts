@@ -2,6 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
@@ -133,6 +134,10 @@ describe("Lightweight Read-Only Web Evidence Viewport & CLI Trace Replay Valve (
     // Strictly zero external CDN assets
     expect(html).not.toContain("http://");
     expect(html).not.toContain("https://");
+    // Inline script must be valid JavaScript (guards against template-literal escape regressions)
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).toBeTruthy();
+    expect(() => new vm.Script(scriptMatch![1])).not.toThrow();
   });
 
   it("handles POST /api/sessions (JSON base64), live SSE streaming, interactive clarification pause/resume, /sheet-window pagination, and deliverable downloads + path traversal protection", async () => {

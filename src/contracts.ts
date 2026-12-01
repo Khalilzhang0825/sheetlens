@@ -838,6 +838,10 @@ export interface CriticFinding {
   kind: "claim_sql_mismatch" | "unexecuted_caliber" | "sample_overlap" | "derived_or_window_bias";
   severity: "low" | "medium" | "high";
   detail: string;
+  /** Optional plain-language one-sentence summary of the risk for non-technical users. */
+  summary?: string | null;
+  /** Optional concrete recommendation explaining what the user should verify or resolve. */
+  action?: string | null;
   evidence_query_id?: string | null;
 }
 

@@ -674,6 +674,73 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
   gap: 8px;
   flex-wrap: wrap;
 }
+.status-banner-sub {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+}
+.critic-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+}
+.critic-item {
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 9px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.critic-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.critic-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--stone);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.critic-sev {
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+.critic-sev.high { background: var(--crimson-bg); color: var(--crimson); }
+.critic-sev.medium { background: var(--amber-bg); color: var(--amber); }
+.critic-sev.low { background: rgba(22, 22, 21, 0.06); color: var(--ink-secondary); }
+.critic-row {
+  font-size: 12.5px;
+  line-height: 1.58;
+  color: var(--ink-secondary);
+}
+.critic-label {
+  font-weight: 600;
+  color: var(--ink);
+  margin-right: 4px;
+}
+.critic-more {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.critic-more summary {
+  cursor: pointer;
+  user-select: none;
+  font-weight: 500;
+}
+.critic-more[open] summary {
+  margin-bottom: 6px;
+}
 
 /* Floating Jump-to-Bottom Pill when scrolled up */
 .jump-bottom-btn {
@@ -2190,6 +2257,8 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       rawAnswerText: "",
       bannerWrap,
       completedBannerShown: false,
+      criticBannerEl: null,
+      prevCriticFindings: [],
       toolMap: new Map(),
     };
 
@@ -2815,6 +2884,254 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
     };
   }
 
+  function explainCriticFinding(f) {
+    const kind = String((f && f.kind) || "claim_sql_mismatch");
+    const sev = String((f && f.severity) || "medium").toLowerCase();
+    const rawDetail = String((f && f.detail) || "").trim();
+    const rawSummary = String((f && f.summary) || "").trim();
+    const rawAction = String((f && f.action) || "").trim();
+    const qid = f && typeof f.evidence_query_id === "string" && f.evidence_query_id.trim()
+      ? f.evidence_query_id.trim()
+      : null;
+
+    const isZh = locale !== "en-US";
+    const isMalformedDegraded = rawDetail.includes("could not be parsed as strict verdict JSON");
+
+    const kindMap = {
+      claim_sql_mismatch: {
+        tagZh: "数据与出处核对",
+        tagEn: "Figure & Source Check",
+        riskZh: "回答里的部分数字或出处描述，和系统逐行核对的结果存在出入。",
+        riskEn: "Some figures or source descriptions differ slightly from the verified table results.",
+        actZh: "对外汇报前请核对相关单元格或点击下方按钮让助手直接按原表修正。",
+        actEn: "Verify the referenced cells or click below to let the assistant fix this directly.",
+      },
+      unexecuted_caliber: {
+        tagZh: "统计口径待确认",
+        tagEn: "Calculation Scope",
+        riskZh: "回答提到的某个口径或筛选条件还没有做完逐行明细复算。",
+        riskEn: "A stated metric scope or filter was not backed by a dedicated row-level check.",
+        actZh: "如需严格确认该口径，可点击下方按钮让助手按明细行重新核算一次。",
+        actEn: "Ask the assistant to recalculate this scope directly from the detail rows.",
+      },
+      sample_overlap: {
+        tagZh: "重复计数 / 范围风险",
+        tagEn: "Overlap / Double-Count Risk",
+        riskZh: "统计范围可能混入了小计行、隐藏行或重复条目，存在多算/漏算风险。",
+        riskEn: "The aggregation range may include overlapping, hidden, or subtotal rows.",
+        actZh: "请确认是否需要排除隐藏行或小计行，必要时让助手重算并给出双口径对比。",
+        actEn: "Confirm whether hidden or subtotal rows should be excluded and recalculate if needed.",
+      },
+      derived_or_window_bias: {
+        tagZh: "比例或周期提醒",
+        tagEn: "Ratio / Period Caveat",
+        riskZh: "相关占比、增长率或趋势结论可能受样本基数偏小或统计周期不完整影响。",
+        riskEn: "A ratio, growth rate, or trend may be affected by a small base or incomplete period.",
+        actZh: "对外展示结论时，建议同时注明样本量或数据截止时间，避免误读。",
+        actEn: "Add sample size or period cut-off notes when sharing this takeaway.",
+      },
+    };
+    const meta = kindMap[kind] || kindMap.claim_sql_mismatch;
+
+    const sevLabel = sev === "high"
+      ? (isZh ? "高风险 · 需重点核对" : "High · Must Check")
+      : sev === "low"
+        ? (isZh ? "细节提醒" : "Minor Note")
+        : (isZh ? "中风险 · 建议核对" : "Medium · Review");
+
+    if (isMalformedDegraded) {
+      return {
+        category: isZh ? "复核格式提醒" : "Review Format Notice",
+        sev,
+        sevLabel: isZh ? "系统提示" : "Notice",
+        qid,
+        what: isZh
+          ? "独立复核助手本次返回格式不完整，未能自动完成结构化复核，已安全降级为人工留意提醒。"
+          : "The independent reviewer returned an incomplete format and safely fell back to a manual reminder.",
+        detail: "",
+        action: isZh
+          ? "建议你点击回答中的 [q_xx] 编号快速抽查关键数字，或点击下方按钮再复核一次。"
+          : "Spot-check key figures using the [q_xx] citations or click below to re-verify.",
+      };
+    }
+
+    const what = rawSummary || rawDetail || (isZh ? meta.riskZh : meta.riskEn);
+    const detail = rawSummary && rawDetail && rawDetail !== rawSummary ? rawDetail : "";
+    const action = rawAction || (isZh ? meta.actZh : meta.actEn);
+
+    return {
+      category: isZh ? meta.tagZh : meta.tagEn,
+      sev: sev === "high" || sev === "low" ? sev : "medium",
+      sevLabel,
+      qid,
+      what,
+      detail,
+      action,
+    };
+  }
+
+  function renderCriticFindingsHtml(findings) {
+    const isZh = locale !== "en-US";
+    return (
+      '<div class="critic-list">' +
+      findings
+        .map((raw) => {
+          const item = explainCriticFinding(raw);
+          return (
+            '<div class="critic-item">' +
+            '<div class="critic-item-head">' +
+            '<span class="critic-tag">' + esc(item.category) + "</span>" +
+            '<span class="critic-sev ' + esc(item.sev) + '">' + esc(item.sevLabel) + "</span>" +
+            (item.qid
+              ? '<button type="button" class="cite-pill pressable" data-qid="' + esc(item.qid) + '">' + esc(item.qid) + "</button>"
+              : "") +
+            "</div>" +
+            '<div class="critic-row"><span class="critic-label">' +
+            esc(isZh ? "发现的问题：" : "What was found:") +
+            "</span>" + esc(item.what) + "</div>" +
+            (item.detail
+              ? '<div class="critic-row" style="font-size:12px;color:var(--muted);"><span class="critic-label" style="color:var(--ink-secondary);">' +
+                esc(isZh ? "具体说明：" : "Details:") +
+                "</span>" + esc(item.detail) + "</div>"
+              : "") +
+            '<div class="critic-row"><span class="critic-label">' +
+            esc(isZh ? "建议怎么处理：" : "Recommended action:") +
+            "</span>" + esc(item.action) + "</div>" +
+            "</div>"
+          );
+        })
+        .join("") +
+      "</div>"
+    );
+  }
+
+  function renderCriticVerdictCard(turn, v) {
+    if (!turn) return;
+    const isZh = locale !== "en-US";
+    const status = String(v.status || "WARN").toUpperCase();
+    const attempt = Number(v.attempt || 1);
+    const findings = Array.isArray(v.findings) ? v.findings : [];
+
+    let card = turn.criticBannerEl;
+    if (!card) {
+      card = document.createElement("div");
+      turn.criticBannerEl = card;
+      turn.bannerWrap.appendChild(card);
+    }
+
+    if (status === "PASS") {
+      const fixedPrev = Array.isArray(turn.prevCriticFindings) ? turn.prevCriticFindings : [];
+      card.className = "status-banner ok reveal";
+      card.innerHTML =
+        '<div class="status-banner-title">✓ ' +
+        esc(
+          fixedPrev.length > 0
+            ? (isZh
+                ? "双重复核通过（已自动修正 " + fixedPrev.length + " 处问题）"
+                : "Double-check passed (" + fixedPrev.length + " issue(s) auto-fixed)")
+            : t("criticPass"),
+        ) +
+        "</div>" +
+        '<div class="status-banner-sub">' +
+        esc(
+          isZh
+            ? "独立复核助手已交叉核对关键数字与原表明细，未发现计算错误或口径冲突，你可以放心参考。"
+            : "Independent verification cross-checked key figures against source rows with no numeric conflicts.",
+        ) +
+        "</div>" +
+        (fixedPrev.length > 0
+          ? '<details class="critic-more"><summary>' +
+            esc(isZh ? "查看此前自动修正的问题" : "View previously auto-fixed items") +
+            "</summary>" + renderCriticFindingsHtml(fixedPrev) + "</details>"
+          : "");
+      bindCitationClicks(card);
+      return;
+    }
+
+    if (status === "FAIL" && attempt === 1) {
+      turn.prevCriticFindings = findings.slice();
+      card.className = "status-banner warn reveal";
+      card.innerHTML =
+        '<div class="status-banner-title">' +
+        esc(
+          isZh
+            ? "双重复核发现 " + Math.max(findings.length, 1) + " 处问题，正在自动重新核对并修正…"
+            : "Double-check spotted " + Math.max(findings.length, 1) + " issue(s) — auto-correcting now…",
+        ) +
+        "</div>" +
+        '<div class="status-banner-sub">' +
+        esc(
+          isZh
+            ? "系统已把以下问题打回给分析助手重查原表并修正，请稍等片刻："
+            : "The analyst is re-checking the workbook to fix the items below:",
+        ) +
+        "</div>" +
+        (findings.length > 0 ? renderCriticFindingsHtml(findings) : "");
+      bindCitationClicks(card);
+      return;
+    }
+
+    const isUnresolvedFail = status === "FAIL";
+    const count = findings.length;
+    card.className = "status-banner " + (isUnresolvedFail ? "err" : "warn") + " reveal";
+    card.innerHTML =
+      '<div class="status-banner-title">' +
+      esc(
+        isUnresolvedFail
+          ? (isZh
+              ? "复核仍存在分歧 · 建议重点核对以下 " + Math.max(count, 1) + " 处风险"
+              : "Unresolved review conflict · " + Math.max(count, 1) + " risk(s) need attention")
+          : (isZh
+              ? "复核提醒 · 有 " + Math.max(count, 1) + " 处细节建议你核对"
+              : "Review reminder · " + Math.max(count, 1) + " detail(s) to check"),
+      ) +
+      "</div>" +
+      '<div class="status-banner-sub">' +
+      esc(
+        isUnresolvedFail
+          ? (isZh
+              ? "经过二次核对后，以下问题仍需要你结合原表确认后再对外使用："
+              : "After a second pass, please verify the items below against the source sheet before sharing:")
+          : (isZh
+              ? "核心数字已核对，但以下几处出处或统计细节值得你留意与处理："
+              : "Core numbers were checked, with a few caveats or source details worth reviewing:"),
+      ) +
+      "</div>" +
+      (count > 0 ? renderCriticFindingsHtml(findings) : "") +
+      '<div class="status-banner-actions" style="margin-top:2px;">' +
+      '<button type="button" class="btn-pine pressable critic-fix-btn">' +
+      esc(isZh ? "让助手按复核意见修正" : "Ask Assistant to Fix These") +
+      "</button>" +
+      '<button type="button" class="btn-ghost pressable critic-open-risks-btn" style="border:1px solid var(--hairline-strong);">' +
+      esc(isZh ? "查看右侧风险清单" : "Open Risk Checklist") +
+      "</button>" +
+      "</div>";
+
+    bindCitationClicks(card);
+    const fixBtn = card.querySelector(".critic-fix-btn");
+    if (fixBtn) {
+      fixBtn.addEventListener("click", () => {
+        const summaryLines = findings
+          .map((raw, idx) => {
+            const item = explainCriticFinding(raw);
+            return (idx + 1) + ". " + item.what + (item.action ? "（处理要求：" + item.action + "）" : "");
+          })
+          .join("\\n");
+        const prompt = isZh
+          ? "请针对刚才双重复核指出的以下问题逐条重新核对原表并修正你的回答（确保工作表名称、单元格出处和统计口径完全准确，用大白话和清晰表格重新输出）：\\n" + summaryLines
+          : "Please re-check the source workbook and fix each of the review findings below, then present a corrected plain-language summary:\\n" + summaryLines;
+        sendFollowUpPrompt(prompt);
+      });
+    }
+    const riskBtn = card.querySelector(".critic-open-risks-btn");
+    if (riskBtn) {
+      riskBtn.addEventListener("click", () => {
+        shell.classList.remove("artifact-hidden");
+        switchArtTab("audit");
+      });
+    }
+  }
+
   function renderSqlAndAudit(snap) {
     if (!snap) return;
     const ledger = snap.ledger || {};
@@ -2884,25 +3201,50 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       });
     }
 
-    criticVerdicts.forEach((cv) => {
-      const pass = cv.status === "PASS";
-      const findings = Array.isArray(cv.findings) ? cv.findings : [];
-      riskCards.push({
-        tone: pass ? "ok" : (cv.status === "FAIL" ? "err" : "warn"),
-        badge: pass ? "复核通过" : "复核提醒",
-        title: "双重复核检查（第 " + (cv.attempt || 1) + " 轮）",
-        what: pass
-          ? "独立复核助手已重新抽查本次关键数据与结论，未发现口径矛盾或计算错误。"
-          : "独立复核助手发现 " + findings.length + " 项需要留意的计算或表述差异。",
-        impact: pass
-          ? "当前输出的关键汇总数字可信度高，可直接用于内部汇报或进一步导出。"
-          : "未经确认直接引用可能带来数字口径偏差。",
-        action: pass
-          ? "你可以直接复制左侧汇总表格，或在下方一键导出离线报告分享给同事。"
-          : "请重点查看下方复核明细，或在左侧追问让系统按你的口径重新核算。",
-        detail: findings.map((f) => f.detail || f.kind || "").filter(Boolean).join("；"),
-      });
-    });
+    if (criticVerdicts.length > 0) {
+      const latestCv = criticVerdicts[criticVerdicts.length - 1];
+      const pass = latestCv.status === "PASS";
+      const findings = Array.isArray(latestCv.findings) ? latestCv.findings : [];
+      const hadAutoFix = pass && criticVerdicts.some((c) => c.status === "FAIL");
+      if (pass) {
+        riskCards.push({
+          tone: "ok",
+          badge: "复核通过",
+          title: hadAutoFix ? "双重复核通过（已自动修正问题）" : "双重复核检查通过",
+          what: hadAutoFix
+            ? "独立复核助手此前发现了局部偏差，已自动打回重算并通过最终核验。"
+            : "独立复核助手已重新抽查本次关键数据与结论，未发现口径矛盾或计算错误。",
+          impact: "当前输出的关键汇总数字可信度高，可直接用于内部汇报或进一步导出。",
+          action: "你可以直接复制左侧汇总表格，或在下方一键导出离线报告分享给同事。",
+          detail: "",
+        });
+      } else if (findings.length === 0) {
+        riskCards.push({
+          tone: latestCv.status === "FAIL" ? "err" : "warn",
+          badge: latestCv.status === "FAIL" ? "复核存在分歧" : "复核提醒",
+          title: "双重复核提示需留意",
+          what: "独立复核助手建议你在对外使用前快速抽查关键数字与原表单元格。",
+          impact: "未经确认直接引用可能带来数字口径偏差。",
+          action: "点击左侧回答中的 [q_xx] 编号对照原表核验，或在左侧追问重新核算。",
+          detail: "",
+        });
+      } else {
+        findings.forEach((rawF, idx) => {
+          const item = explainCriticFinding(rawF);
+          riskCards.push({
+            tone: latestCv.status === "FAIL" || item.sev === "high" ? "err" : "warn",
+            badge: item.sevLabel,
+            title: "复核提醒 #" + (idx + 1) + " · " + item.category,
+            what: item.what,
+            impact: latestCv.status === "FAIL"
+              ? "如果未经核对直接对外引用，可能导致汇总数字或业务结论不准确。"
+              : "核心汇总数字虽已核对，但出处或口径表述不准确容易在汇报时引起误解。",
+            action: item.action,
+            detail: item.detail,
+          });
+        });
+      }
+    }
 
     const seenKeys = new Set();
     for (const tid of tIds) {
@@ -3187,21 +3529,7 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
       const d = JSON.parse(ev.data || "{}");
       const v = d.verdict || {};
       const turn = ensureTurnGroup();
-      const pass = v.status === "PASS";
-      const card = document.createElement("div");
-      card.className = "status-banner " + (pass ? "ok" : "warn") + " reveal";
-      const findings = Array.isArray(v.findings) ? v.findings : [];
-      card.innerHTML =
-        '<div class="status-banner-title">' +
-        esc(pass ? t("criticPass") : t("criticFail")) +
-        (v.attempt ? " #" + esc(v.attempt) : "") +
-        "</div>" +
-        (findings.length > 0
-          ? '<div style="font-size:12px;color:var(--ink-secondary);">' +
-            findings.map((f) => "• " + esc(f.detail || f.kind || "")).join("<br/>") +
-            "</div>"
-          : "");
-      turn.bannerWrap.appendChild(card);
+      renderCriticVerdictCard(turn, v);
       scrollToBottomIfPinned(false);
     });
 

@@ -49,6 +49,13 @@ Efficiency & Severity Rules:
 - Only call peek_region or query_canonical when checking a concrete suspected discrepancy, missing caveat, or unexecuted caliber.
 - Reserve FAIL strictly for factual/numeric errors, unexecuted calibers, double-counting, or missing material caveats that mislead the conclusion—never stylistic nitpicks.
 
+Language & Plain-Speech Rules (CRITICAL):
+- Match the language of \`answer_text\`. If \`answer_text\` is in Chinese, write \`summary\`, \`detail\`, and \`action\` in natural, plain Chinese—NEVER output raw English audit paragraphs for a Chinese answer.
+- Write for a business user, NOT a database engineer:
+  - \`summary\`: One short plain sentence stating what problem or risk was spotted (e.g., "备注来源写成了「备注页」，实际位于《利润表》H 列备注单元格").
+  - \`detail\`: Clear, concise explanation citing concrete sheet names, cell coordinates, or numbers (avoid internal tool names like \`peek_region\`/\`query_canonical\` or SQL jargon like \`UNION ALL\`/\`VALUES clause\`).
+  - \`action\`: One concrete suggestion telling the user what to verify or how to resolve it (e.g., "对外汇报时请改注为《利润表》H8/H12 备注，并核实华南手工调整依据").
+
 Return ONLY a strict JSON object (no surrounding prose) matching:
 {
   "status": "PASS" | "WARN" | "FAIL",
@@ -56,7 +63,9 @@ Return ONLY a strict JSON object (no surrounding prose) matching:
     {
       "kind": "claim_sql_mismatch" | "unexecuted_caliber" | "sample_overlap" | "derived_or_window_bias",
       "severity": "low" | "medium" | "high",
-      "detail": "...",
+      "summary": "一句话大白话概括发现的风险或问题",
+      "detail": "具体说明涉及哪个工作表/单元格或数字差异（与原回答同语言、避免内部工具或 SQL 术语）",
+      "action": "建议用户下一步核对或怎么解决这个问题",
       "evidence_query_id": "q_01" | null
     }
   ]
@@ -282,10 +291,16 @@ export function parseCriticVerdict(
     ) {
       return degradedMalformedVerdict(attempt, "finding evidence_query_id must be a string or null");
     }
+    const summaryText =
+      typeof f.summary === "string" && f.summary.trim().length > 0 ? f.summary.trim() : undefined;
+    const actionText =
+      typeof f.action === "string" && f.action.trim().length > 0 ? f.action.trim() : undefined;
     normalizedFindings.push({
       kind: f.kind as CriticFinding["kind"],
       severity: normalizeFindingSeverity(f.severity),
       detail: f.detail.trim(),
+      ...(summaryText ? { summary: summaryText } : {}),
+      ...(actionText ? { action: actionText } : {}),
       evidence_query_id: f.evidence_query_id ?? null,
     });
   }

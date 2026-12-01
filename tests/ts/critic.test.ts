@@ -475,4 +475,55 @@ describe("Independent Critic (--verify) & Bounded Retry Loop (real Pi 1.7.0 + re
       attempt: 1,
     });
   });
+
+  it("parses optional plain-language summary and action fields on Critic findings while staying backward-compatible", () => {
+    const withPlainFields = parseCriticVerdict(
+      JSON.stringify({
+        status: "WARN",
+        findings: [
+          {
+            kind: "claim_sql_mismatch",
+            severity: "low",
+            summary: "备注来源写成了「备注页」，实际位于《利润表》H8/H12 单元格。",
+            detail: "工作簿只有《利润表》一个工作表，H8 与 H12 为备注说明，不影响最终金额。",
+            action: "对外汇报时请改注为《利润表》H 列备注，并核实华南手工调整依据。",
+            evidence_query_id: "q_03",
+          },
+        ],
+      }),
+      1,
+    );
+    expect(withPlainFields.parseError).toBeUndefined();
+    expect(withPlainFields.verdict.status).toBe("WARN");
+    expect(withPlainFields.verdict.findings[0]).toEqual({
+      kind: "claim_sql_mismatch",
+      severity: "low",
+      summary: "备注来源写成了「备注页」，实际位于《利润表》H8/H12 单元格。",
+      detail: "工作簿只有《利润表》一个工作表，H8 与 H12 为备注说明，不影响最终金额。",
+      action: "对外汇报时请改注为《利润表》H 列备注，并核实华南手工调整依据。",
+      evidence_query_id: "q_03",
+    });
+
+    const legacy = parseCriticVerdict(
+      JSON.stringify({
+        status: "WARN",
+        findings: [
+          {
+            kind: "sample_overlap",
+            severity: "medium",
+            detail: "Hidden row included.",
+            evidence_query_id: null,
+          },
+        ],
+      }),
+      1,
+    );
+    expect(legacy.parseError).toBeUndefined();
+    expect(legacy.verdict.findings[0]).toEqual({
+      kind: "sample_overlap",
+      severity: "medium",
+      detail: "Hidden row included.",
+      evidence_query_id: null,
+    });
+  });
 });
