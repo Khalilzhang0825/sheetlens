@@ -27,6 +27,11 @@ import {
 import { WorkerError, type WorkerSupervisor } from "../worker/supervisor.js";
 import { ClarificationError, type ClarificationHandler } from "./clarification.js";
 import type { SessionLedger } from "./ledger.js";
+import {
+  createLoadPlaybookTool,
+  type PlaybookDocument,
+  type PlaybookRegistry,
+} from "./playbooks.js";
 
 export const CRITIC_READONLY_TOOLS = [
   "inspect_workbook",
@@ -41,6 +46,8 @@ export interface SheetLensToolDeps {
   clarificationHandler?: ClarificationHandler;
   toolNames?: readonly PrimitiveToolName[];
   includePlanTool?: boolean;
+  playbookRegistry?: PlaybookRegistry;
+  onPlaybookLoaded?: (doc: PlaybookDocument) => void | Promise<void>;
 }
 
 export interface SheetLensToolDetails {
@@ -454,8 +461,17 @@ export function createSheetLensTools(deps: SheetLensToolDeps): AgentTool<any, Sh
       })()
     : allTools;
 
-  if (deps.includePlanTool && !deps.toolNames) {
-    return [...selected, createUpdatePlanTool()];
+  if (!deps.toolNames) {
+    const extras: AgentTool<any, SheetLensToolDetails>[] = [];
+    if (deps.includePlanTool) {
+      extras.push(createUpdatePlanTool());
+    }
+    if (deps.playbookRegistry && deps.playbookRegistry.size > 0) {
+      extras.push(createLoadPlaybookTool(deps.playbookRegistry, deps.onPlaybookLoaded));
+    }
+    if (extras.length > 0) {
+      return [...selected, ...extras];
+    }
   }
   return selected;
 }
