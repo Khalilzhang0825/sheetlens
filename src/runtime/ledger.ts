@@ -636,7 +636,7 @@ export class SessionLedger {
           const key = normalizeWriteOutputKey(filename);
           const prevFails = this.writeGateFailuresByFile.get(key) ?? 0;
           const isGateFail = envelope.status === "soft_blocked" || data.post_write_gate.status === "FAIL";
-          const attempt = isGateFail ? prevFails + 1 : prevFails + 1;
+          const attempt = prevFails + 1;
           const rec: TransformDeliverableRecord = {
             filename,
             deliverable_path: data.deliverable_path ?? null,
@@ -658,6 +658,22 @@ export class SessionLedger {
             this.unresolvedWriteGateFailures.set(key, rec);
           } else {
             this.unresolvedWriteGateFailures.delete(key);
+          }
+        }
+        break;
+      }
+
+      case "generate_report": {
+        if (envelope.status === "ok") {
+          const data = envelope.data as Partial<ExportDeliverableData> & { cancelled?: boolean };
+          if (!data.cancelled && typeof data.artifact_path === "string" && data.artifact_path.length > 0) {
+            this.deliverables.push({
+              format: "html_report",
+              artifact_path: data.artifact_path,
+              ...(Array.isArray(data.artifacts) ? { artifacts: data.artifacts } : {}),
+              ...(Array.isArray(data.table_ids) ? { table_ids: data.table_ids } : {}),
+              ...(data.source_unmodified !== undefined ? { source_unmodified: data.source_unmodified } : {}),
+            });
           }
         }
         break;
