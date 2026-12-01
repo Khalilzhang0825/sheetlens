@@ -4,7 +4,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   ERROR_CODES,
+  type AddWorkbookData,
+  type AddWorkbookParams,
+  type ListWorkbooksData,
   type PingData,
+  type PromoteWorkbookData,
+  type PromoteWorkbookParams,
+  type RemoveWorkbookData,
+  type RemoveWorkbookParams,
   type RuntimeContext,
   type ToolEnvelope,
   type ViewportSliceData,
@@ -509,6 +516,46 @@ export class WorkerSupervisor {
     options?: WorkerCallOptions,
   ): Promise<ToolEnvelope<ViewportSliceData>> {
     return this.call<ViewportSliceData>("_viewport_slice", params, undefined, options);
+  }
+
+  async addWorkbook(
+    params: AddWorkbookParams,
+    options?: WorkerCallOptions,
+  ): Promise<ToolEnvelope<AddWorkbookData>> {
+    return this.call<AddWorkbookData>(
+      "_add_workbook",
+      params as unknown as Record<string, unknown>,
+      undefined,
+      options,
+    );
+  }
+
+  async removeWorkbook(
+    params: RemoveWorkbookParams,
+    options?: WorkerCallOptions,
+  ): Promise<ToolEnvelope<RemoveWorkbookData>> {
+    return this.call<RemoveWorkbookData>(
+      "_remove_workbook",
+      params as unknown as Record<string, unknown>,
+      undefined,
+      options,
+    );
+  }
+
+  async listWorkbooks(options?: WorkerCallOptions): Promise<ToolEnvelope<ListWorkbooksData>> {
+    return this.call<ListWorkbooksData>("_list_workbooks", {}, undefined, options);
+  }
+
+  async promoteWorkbook(
+    params: PromoteWorkbookParams,
+    options?: WorkerCallOptions,
+  ): Promise<ToolEnvelope<PromoteWorkbookData>> {
+    return this.call<PromoteWorkbookData>(
+      "_promote_workbook",
+      params as unknown as Record<string, unknown>,
+      undefined,
+      options,
+    );
   }
 
   async close(): Promise<void> {

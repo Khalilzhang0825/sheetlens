@@ -36,14 +36,18 @@ from __future__ import annotations
 import csv
 import io
 import math
+import os
 import posixpath
 import re
+import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from typing import Any, Iterator, Literal
+from typing import Any, Callable, Iterator, Literal
 from xml.etree.ElementTree import iterparse, parse as xml_parse
+
+import duckdb
 
 from .contracts import CellDataType, ComplexObjects, ErrorCode, FormulaState
 from .coords import col_index, coord, parse_range, range_ref
@@ -51,6 +55,10 @@ from .errors import EngineError
 
 XLSX_SUFFIXES = {".xlsx", ".xlsm"}
 CSV_SUFFIXES = {".csv"}
+DEFAULT_MAX_UPLOAD_MB = 30.0
+DEFAULT_FAST_PATH_ROW_THRESHOLD = 20_000
+DEFAULT_FAST_PATH_BATCH_SIZE = 5_000
+EXCEL_ERROR_TOKENS = frozenset({"#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#NULL!"})
 
 _REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -58,6 +66,48 @@ _CELL_REF_RE = re.compile(r"^([A-Z]{1,3})(\d+)$")
 _CSV_NUMBER_RE = re.compile(r"^[+-]?(?:0|[1-9]\d*)(?:\.\d+)?$")
 _MAX_SAFE_INT = 2**53
 ValueEngine = Literal["auto", "calamine", "openpyxl"]
+
+
+def get_max_upload_mb(override: float | None = None) -> float:
+    if override is not None:
+        return float(override)
+    raw = os.environ.get("SHEETLENS_MAX_UPLOAD_MB", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            return DEFAULT_MAX_UPLOAD_MB
+    return DEFAULT_MAX_UPLOAD_MB
+
+
+def get_fast_path_row_threshold(override: int | None = None) -> int:
+    if override is not None:
+        return max(1, int(override))
+    raw = os.environ.get("SHEETLENS_FAST_PATH_ROW_THRESHOLD", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val >= 1:
+                return val
+        except ValueError:
+            return DEFAULT_FAST_PATH_ROW_THRESHOLD
+    return DEFAULT_FAST_PATH_ROW_THRESHOLD
+
+
+def enforce_file_size_limit(path: Path, max_upload_mb: float | None = None) -> int:
+    limit_mb = get_max_upload_mb(max_upload_mb)
+    limit_bytes = int(limit_mb * 1024 * 1024)
+    size = path.stat().st_size
+    if size > limit_bytes:
+        size_mb = size / (1024 * 1024)
+        raise EngineError(
+            ErrorCode.FILE_TOO_LARGE,
+            f"file {path.name!r} ({size_mb:.2f} MB) exceeds per-file size limit of {limit_mb:g} MB",
+            data={"size_bytes": size, "limit_bytes": limit_bytes, "limit_mb": limit_mb},
+        )
+    return size
 
 
 # ---------------------------------------------------------------------------
@@ -118,6 +168,198 @@ class MergedRange:
         return self.min_row <= row <= self.max_row and self.min_col <= col <= self.max_col
 
 
+def _quote_sql_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+class FastPathBacking:
+    """DuckDB-backed storage for large flat sheets so millions of CellRecords are never materialized."""
+
+    def __init__(
+        self,
+        *,
+        db_or_conn: Any,
+        staging_table: str,
+        col_names: list[str],
+        max_row: int,
+        max_col: int,
+        error_cells: list[CellRecord] | None = None,
+    ) -> None:
+        self._db_or_conn = db_or_conn
+        self.staging_table = staging_table
+        self.col_names = list(col_names)
+        self.max_row = max_row
+        self.max_col = max_col
+        self.error_cells: list[CellRecord] = list(error_cells or [])
+
+    def _fetchall(self, sql: str, params: list[Any] | None = None) -> list[tuple]:
+        if hasattr(self._db_or_conn, "fetchall"):
+            return self._db_or_conn.fetchall(sql, params)
+        return (
+            self._db_or_conn.execute(sql, params).fetchall()
+            if params is not None
+            else self._db_or_conn.execute(sql).fetchall()
+        )
+
+    @staticmethod
+    def parse_raw_cell(row: int, col: int, raw: Any) -> CellRecord | None:
+        if raw is None or raw == "":
+            return None
+        text = str(raw)
+        stripped = text.strip()
+        if stripped in EXCEL_ERROR_TOKENS:
+            return CellRecord(row=row, col=col, value=stripped, data_type="error", formula_state="error")
+        val = _csv_value(text)
+        return CellRecord(row=row, col=col, value=val, data_type=classify_value(val))
+
+    def fetch_page(
+        self,
+        start_row: int,
+        end_row: int,
+        *,
+        min_col: int = 1,
+        max_col: int | None = None,
+        limit: int | None = None,
+        exclude_rows: set[int] | frozenset[int] = frozenset(),
+    ) -> tuple[list[tuple[int, list[CellRecord]]], bool]:
+        if self.max_row == 0 or self.max_col == 0 or start_row > end_row:
+            return [], False
+        lo_col = max(1, min_col)
+        hi_col = min(self.max_col, max_col if max_col is not None else self.max_col)
+        if lo_col > hi_col:
+            return [], False
+
+        selected_cols = self.col_names[lo_col - 1 : hi_col]
+        cols_sql = ", ".join(_quote_sql_ident(c) for c in selected_cols)
+        where_parts = ["__row_num BETWEEN ? AND ?"]
+        params: list[Any] = [start_row, end_row]
+        if exclude_rows:
+            in_range = sorted(r for r in exclude_rows if start_row <= r <= end_row)
+            if in_range:
+                placeholders = ", ".join("?" for _ in in_range)
+                where_parts.append(f"__row_num NOT IN ({placeholders})")
+                params.extend(in_range)
+
+        sql = f"SELECT __row_num, {cols_sql} FROM {_quote_sql_ident(self.staging_table)} WHERE {' AND '.join(where_parts)} ORDER BY __row_num"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit + 1)
+
+        raw_rows = self._fetchall(sql, params)
+        truncated = False
+        if limit is not None and len(raw_rows) > limit:
+            truncated = True
+            raw_rows = raw_rows[:limit]
+
+        out: list[tuple[int, list[CellRecord]]] = []
+        for rtuple in raw_rows:
+            rnum = int(rtuple[0])
+            recs: list[CellRecord] = []
+            for idx, val in enumerate(rtuple[1:]):
+                rec = self.parse_raw_cell(rnum, lo_col + idx, val)
+                if rec is not None:
+                    recs.append(rec)
+            out.append((rnum, recs))
+        return out, truncated
+
+    def iter_batches(
+        self,
+        start_row: int,
+        end_row: int,
+        *,
+        min_col: int = 1,
+        max_col: int | None = None,
+        batch_size: int = DEFAULT_FAST_PATH_BATCH_SIZE,
+        exclude_rows: set[int] | frozenset[int] = frozenset(),
+    ) -> Iterator[list[tuple[int, list[Any]]]]:
+        if self.max_row == 0 or self.max_col == 0 or start_row > end_row:
+            return
+        lo_col = max(1, min_col)
+        hi_col = min(self.max_col, max_col if max_col is not None else self.max_col)
+        if lo_col > hi_col:
+            return
+        selected_cols = self.col_names[lo_col - 1 : hi_col]
+        cols_sql = ", ".join(_quote_sql_ident(c) for c in selected_cols)
+        offset = 0
+        while True:
+            sql = (
+                f"SELECT __row_num, {cols_sql} FROM {_quote_sql_ident(self.staging_table)} "
+                f"WHERE __row_num BETWEEN ? AND ? ORDER BY __row_num LIMIT ? OFFSET ?"
+            )
+            raw_rows = self._fetchall(sql, [start_row, end_row, batch_size, offset])
+            if not raw_rows:
+                break
+            batch: list[tuple[int, list[Any]]] = []
+            for rtuple in raw_rows:
+                rnum = int(rtuple[0])
+                if rnum in exclude_rows:
+                    continue
+                vals = [
+                    None if (v is None or v == "") else _csv_value(str(v))
+                    for v in rtuple[1:]
+                ]
+                batch.append((rnum, vals))
+            if batch:
+                yield batch
+            if len(raw_rows) < batch_size:
+                break
+            offset += batch_size
+
+    def search(
+        self,
+        *,
+        query: str,
+        mode: str = "substring",
+        limit: int = 30,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        if self.max_row == 0 or self.max_col == 0:
+            return 0, []
+        if mode == "regex":
+            pattern = re.compile(query)
+            predicates = [f"regexp_matches(coalesce({_quote_sql_ident(c)}, ''), ?)" for c in self.col_names]
+            params = [query] * len(self.col_names)
+            match_fn = lambda text: pattern.search(text) is not None
+        else:
+            needle = query.lower()
+            predicates = [f"contains(lower(coalesce({_quote_sql_ident(c)}, '')), ?)" for c in self.col_names]
+            params = [needle] * len(self.col_names)
+            match_fn = lambda text: needle in text.lower()
+
+        cols_sql = ", ".join(_quote_sql_ident(c) for c in self.col_names)
+        sql = (
+            f"SELECT __row_num, {cols_sql} FROM {_quote_sql_ident(self.staging_table)} "
+            f"WHERE {' OR '.join(predicates)} ORDER BY __row_num"
+        )
+        matched_rows = self._fetchall(sql, params)
+        total_matches = 0
+        hits: list[dict[str, Any]] = []
+        for rtuple in matched_rows:
+            rnum = int(rtuple[0])
+            row_vals = rtuple[1:]
+            preview_parts = [str(v) for v in row_vals if v is not None and v != ""]
+            preview = " | ".join(preview_parts)
+            if len(preview) > 140:
+                preview = preview[:137] + "..."
+            for col_idx, raw_val in enumerate(row_vals, start=1):
+                if raw_val is None or raw_val == "":
+                    continue
+                text = str(raw_val)
+                if match_fn(text):
+                    total_matches += 1
+                    if len(hits) < limit:
+                        rec = self.parse_raw_cell(rnum, col_idx, raw_val)
+                        hits.append(
+                            {
+                                "row": rnum,
+                                "col": col_idx,
+                                "cell": coord(rnum, col_idx),
+                                "value": to_jsonable(rec.value) if rec is not None else None,
+                                "row_preview": preview,
+                            }
+                        )
+        return total_matches, hits
+
+
 @dataclass(slots=True)
 class SheetData:
     name: str
@@ -130,11 +372,20 @@ class SheetData:
     autofilter_ref: str | None = None
     declared_dimension: str | None = None
     _merge_index: dict[int, list[MergedRange]] | None = field(default=None, repr=False)
+    fast_path: FastPathBacking | None = None
+
+    @property
+    def is_fast_path(self) -> bool:
+        return self.fast_path is not None
 
     # -- geometry ---------------------------------------------------------
     @property
     def bounds(self) -> tuple[int, int, int, int] | None:
         """(min_row, min_col, max_row, max_col) over content cells and merges."""
+        if self.fast_path is not None:
+            if self.fast_path.max_row <= 0 or self.fast_path.max_col <= 0:
+                return None
+            return 1, 1, self.fast_path.max_row, self.fast_path.max_col
         rows = [r for r, _ in self.cells] + [m.min_row for m in self.merged_ranges]
         if not rows:
             return None
@@ -214,10 +465,14 @@ class SheetData:
 
     @property
     def formula_error_cells(self) -> list[CellRecord]:
+        if self.fast_path is not None:
+            return list(self.fast_path.error_cells)
         return [c for c in self.iter_cells() if c.formula_state == "error"]
 
     @property
     def uncached_formula_cells(self) -> list[CellRecord]:
+        if self.fast_path is not None:
+            return []
         return [c for c in self.iter_cells() if c.formula_state == "uncached"]
 
 
@@ -228,10 +483,20 @@ class WorkbookData:
     sheets: list[SheetData]
     complex_objects: ComplexObjects = field(default_factory=ComplexObjects)
     value_engine: str = "calamine"  # calamine | openpyxl | csv
+    _owned_conns: list[Any] = field(default_factory=list, repr=False)
 
     @property
     def name(self) -> str:
         return self.path.name
+
+    @property
+    def fast_path(self) -> bool:
+        return any(s.is_fast_path for s in self.sheets)
+
+    def close(self) -> None:
+        for conn in self._owned_conns:
+            conn.close()
+        self._owned_conns.clear()
 
     @property
     def sheet_names(self) -> list[str]:
@@ -294,7 +559,16 @@ def _normalize_number(value: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 
-def load_workbook(path: str | Path, *, value_engine: ValueEngine = "auto") -> WorkbookData:
+def load_workbook(
+    path: str | Path,
+    *,
+    value_engine: ValueEngine = "auto",
+    db: Any | None = None,
+    db_factory: Callable[[], Any] | None = None,
+    workbook_id: str = "wb_01",
+    max_upload_mb: float | None = None,
+    fast_path_row_threshold: int | None = None,
+) -> WorkbookData:
     """Load ``.xlsx``/``.xlsm``/``.csv`` into a :class:`WorkbookData`.
 
     ``value_engine``: ``"auto"`` (calamine, openpyxl fallback per sheet),
@@ -303,15 +577,94 @@ def load_workbook(path: str | Path, *, value_engine: ValueEngine = "auto") -> Wo
     p = Path(path)
     if not p.exists():
         raise EngineError(ErrorCode.WORKBOOK_NOT_FOUND, f"workbook not found: {p}")
+    enforce_file_size_limit(p, max_upload_mb=max_upload_mb)
+    row_threshold = get_fast_path_row_threshold(fast_path_row_threshold)
     suffix = p.suffix.lower()
     if suffix in CSV_SUFFIXES:
-        return _load_csv(p)
+        return _load_csv(
+            p,
+            db=db,
+            db_factory=db_factory,
+            workbook_id=workbook_id,
+            row_threshold=row_threshold,
+        )
     if suffix in XLSX_SUFFIXES:
-        return _load_xlsx(p, value_engine)
+        return _load_xlsx(
+            p,
+            value_engine,
+            db=db,
+            db_factory=db_factory,
+            workbook_id=workbook_id,
+            row_threshold=row_threshold,
+        )
     raise EngineError(
         ErrorCode.UNSUPPORTED_FORMAT,
         f"unsupported workbook format {suffix!r}; v1 supports .xlsx/.xlsm and .csv",
     )
+
+
+# ---------------------------------------------------------------------------
+# Fast-path DuckDB helpers
+# ---------------------------------------------------------------------------
+
+
+def _safe_fp_table_name(workbook_id: str, sheet_idx: int) -> str:
+    safe_wb = re.sub(r"[^A-Za-z0-9_]", "_", workbook_id)
+    return f"_sl_fp_{safe_wb}_{sheet_idx}"
+
+
+def _resolve_fast_path_db(
+    db: Any | None,
+    db_factory: Callable[[], Any] | None,
+    owned_conns: list[Any],
+) -> Any:
+    if db is not None:
+        return db
+    if db_factory is not None:
+        return db_factory()
+    if not owned_conns:
+        conn = duckdb.connect(":memory:")
+        conn.execute("SET memory_limit = '1GB'")
+        owned_conns.append(conn)
+    return owned_conns[0]
+
+
+def _db_exec(db_or_conn: Any, sql: str, params: list[Any] | None = None) -> Any:
+    if hasattr(db_or_conn, "execute"):
+        return db_or_conn.execute(sql, params) if params is not None else db_or_conn.execute(sql)
+    raise EngineError(ErrorCode.INTERNAL_ERROR, "invalid DuckDB target for fast-path")
+
+
+def _db_fetchall(db_or_conn: Any, sql: str, params: list[Any] | None = None) -> list[tuple]:
+    if hasattr(db_or_conn, "fetchall"):
+        return db_or_conn.fetchall(sql, params)
+    return _db_exec(db_or_conn, sql, params).fetchall()
+
+
+def _scan_staging_error_tokens(db_or_conn: Any, table_name: str, col_names: list[str]) -> list[CellRecord]:
+    """Scan a fast-path DuckDB staging table for Excel formula error tokens (#REF!, #DIV/0!, etc.)."""
+    if not col_names:
+        return []
+    tokens_sql = ", ".join(f"'{tok}'" for tok in sorted(EXCEL_ERROR_TOKENS))
+    predicates = [f"trim(coalesce({_quote_sql_ident(c)}, '')) IN ({tokens_sql})" for c in col_names]
+    cols_sql = ", ".join(_quote_sql_ident(c) for c in col_names)
+    sql = (
+        f"SELECT __row_num, {cols_sql} FROM {_quote_sql_ident(table_name)} "
+        f"WHERE {' OR '.join(predicates)} ORDER BY __row_num"
+    )
+    rows = _db_fetchall(db_or_conn, sql)
+    errors: list[CellRecord] = []
+    for rtuple in rows:
+        rnum = int(rtuple[0])
+        for c_idx, val in enumerate(rtuple[1:], start=1):
+            if val is None:
+                continue
+            tok = str(val).strip()
+            if tok in EXCEL_ERROR_TOKENS:
+                errors.append(
+                    CellRecord(row=rnum, col=c_idx, value=tok, data_type="error", formula_state="error")
+                )
+    return errors
 
 
 # ---------------------------------------------------------------------------
@@ -339,7 +692,107 @@ def _csv_value(text: str) -> Any:
     return text
 
 
-def _load_csv(p: Path) -> WorkbookData:
+def _count_csv_lines_fast(p: Path) -> int:
+    count = 0
+    saw_bytes = False
+    ends_with_nl = False
+    with p.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            saw_bytes = True
+            count += chunk.count(b"\n")
+            ends_with_nl = chunk.endswith(b"\n")
+    if saw_bytes and not ends_with_nl:
+        count += 1
+    return count
+
+
+def _probe_csv_utf8(p: Path) -> bool:
+    with p.open("rb") as fh:
+        sample = fh.read(65536)
+    try:
+        sample.decode("utf-8-sig")
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
+def _load_csv_fast_path(
+    p: Path,
+    *,
+    db: Any | None,
+    db_factory: Callable[[], Any] | None,
+    workbook_id: str,
+) -> WorkbookData:
+    owned_conns: list[Any] = []
+    target_db = _resolve_fast_path_db(db, db_factory, owned_conns)
+    staging_table = _safe_fp_table_name(workbook_id, 0)
+
+    tmp_utf8_path: Path | None = None
+    src_path = p
+    try:
+        if not _probe_csv_utf8(p):
+            fd, tmp_name = tempfile.mkstemp(prefix="sl_csv_", suffix=".csv")
+            os.close(fd)
+            tmp_utf8_path = Path(tmp_name)
+            with p.open("r", encoding="gb18030", errors="replace") as fin, tmp_utf8_path.open(
+                "w", encoding="utf-8", newline=""
+            ) as fout:
+                for line in fin:
+                    fout.write(line)
+            src_path = tmp_utf8_path
+
+        _db_exec(
+            target_db,
+            f"CREATE OR REPLACE TABLE {_quote_sql_ident(staging_table)} AS "
+            "SELECT CAST(row_number() OVER () AS INTEGER) AS __row_num, * "
+            "FROM read_csv(?, header=false, all_varchar=true, auto_detect=true, strict_mode=false, null_padding=true)",
+            [str(src_path)],
+        )
+    finally:
+        if tmp_utf8_path is not None and tmp_utf8_path.exists():
+            tmp_utf8_path.unlink()
+
+    desc = _db_fetchall(
+        target_db,
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema = 'main' AND table_name = ? ORDER BY ordinal_position",
+        [staging_table],
+    )
+    col_names = [r[0] for r in desc if r[0] != "__row_num"]
+    max_row = int(_db_fetchall(target_db, f"SELECT count(*) FROM {_quote_sql_ident(staging_table)}")[0][0])
+    error_cells = _scan_staging_error_tokens(target_db, staging_table, col_names)
+    backing = FastPathBacking(
+        db_or_conn=target_db,
+        staging_table=staging_table,
+        col_names=col_names,
+        max_row=max_row,
+        max_col=len(col_names),
+        error_cells=error_cells,
+    )
+    sheet = SheetData(name=p.stem, index=0, fast_path=backing)
+    return WorkbookData(
+        path=p,
+        format="csv",
+        sheets=[sheet],
+        value_engine="duckdb_csv",
+        _owned_conns=owned_conns,
+    )
+
+
+def _load_csv(
+    p: Path,
+    *,
+    db: Any | None = None,
+    db_factory: Callable[[], Any] | None = None,
+    workbook_id: str = "wb_01",
+    row_threshold: int = DEFAULT_FAST_PATH_ROW_THRESHOLD,
+) -> WorkbookData:
+    if _count_csv_lines_fast(p) > row_threshold:
+        return _load_csv_fast_path(p, db=db, db_factory=db_factory, workbook_id=workbook_id)
+
     text = _decode_csv(p.read_bytes())
     try:
         dialect = csv.Sniffer().sniff(text[:8192], delimiters=",;\t|")
@@ -607,7 +1060,252 @@ def _translate_shared(master_formula: str, origin: str, dest: str) -> str | None
         return None
 
 
-def _load_xlsx(p: Path, value_engine: ValueEngine = "auto") -> WorkbookData:
+@dataclass(slots=True)
+class _SheetPrescan:
+    max_row: int = 0
+    max_col: int = 0
+    has_merges: bool = False
+    has_formulas: bool = False
+    hidden_rows: set[int] = field(default_factory=set)
+    hidden_cols: set[int] = field(default_factory=set)
+    autofilter_ref: str | None = None
+    declared_dimension: str | None = None
+    error_cells: list[CellRecord] = field(default_factory=list)
+
+
+def _prescan_sheet_xml(zf: zipfile.ZipFile, part: str) -> _SheetPrescan:
+    """O(1)-memory streaming XML pre-scan to check row count, <mergeCells>, <f>, and t='e' error cells."""
+    info = _SheetPrescan()
+    cur_row = 0
+    cur_col = 0
+    with zf.open(part) as fh:
+        for event, el in iterparse(fh, events=("start", "end")):
+            tag = _local(el.tag)
+            if event == "start":
+                if tag == "row":
+                    r = el.get("r")
+                    cur_row = int(r) if r else cur_row + 1
+                    cur_col = 0
+                    if cur_row > info.max_row:
+                        info.max_row = cur_row
+                    if _truthy(el.get("hidden")):
+                        info.hidden_rows.add(cur_row)
+                continue
+            if tag == "f":
+                info.has_formulas = True
+                el.clear()
+            elif tag == "c":
+                ref = el.get("r")
+                if ref:
+                    m = _CELL_REF_RE.match(ref.upper())
+                    if m:
+                        cur_row, cur_col = int(m.group(2)), col_index(m.group(1))
+                    else:
+                        cur_col += 1
+                else:
+                    cur_col += 1
+                if cur_row > info.max_row:
+                    info.max_row = cur_row
+                if cur_col > info.max_col:
+                    info.max_col = cur_col
+                if el.get("t") == "e":
+                    v_text = None
+                    for child in el:
+                        if _local(child.tag) == "v":
+                            v_text = child.text
+                            break
+                    info.error_cells.append(
+                        CellRecord(
+                            row=cur_row,
+                            col=cur_col,
+                            value=(v_text or "#N/A").strip(),
+                            data_type="error",
+                            formula_state="error",
+                        )
+                    )
+                el.clear()
+            elif tag == "row":
+                el.clear()
+            elif tag == "col":
+                if _truthy(el.get("hidden")):
+                    lo = int(el.get("min", "1"))
+                    hi = min(int(el.get("max", str(lo))), 16384)
+                    info.hidden_cols.update(range(lo, hi + 1))
+                el.clear()
+            elif tag == "mergeCell":
+                info.has_merges = True
+                el.clear()
+            elif tag == "autoFilter":
+                info.autofilter_ref = el.get("ref")
+                el.clear()
+            elif tag == "dimension":
+                info.declared_dimension = el.get("ref")
+                el.clear()
+    return info
+
+
+def _format_fast_path_val(v: Any) -> str:
+    if v is None or v == "":
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, float):
+        nv = _normalize_number(v)
+        return str(nv) if math.isfinite(v) else ""
+    if isinstance(v, (datetime, date, time)):
+        return v.isoformat()
+    if isinstance(v, timedelta):
+        return f"PT{v.total_seconds():g}S"
+    return str(v)
+
+
+def _iter_xlsx_rows_streaming(
+    cal_wb: Any,
+    op_ws: Any,
+    sheet_name: str,
+    value_engine: ValueEngine,
+) -> tuple[Iterator[tuple[int, list[Any]]], str]:
+    if cal_wb is not None and value_engine in ("auto", "calamine"):
+        try:
+            cal_sh = cal_wb.get_sheet_by_name(sheet_name)
+            col_offset = int(cal_sh.start[1]) if cal_sh.start else 0
+
+            def _cal_gen() -> Iterator[tuple[int, list[Any]]]:
+                prefix = [None] * col_offset if col_offset > 0 else []
+                for idx, raw_row in enumerate(cal_sh.iter_rows(), start=1):
+                    row_list = prefix + list(raw_row) if prefix else list(raw_row)
+                    yield idx, row_list
+
+            return _cal_gen(), "calamine"
+        except Exception:
+            if value_engine == "calamine":
+                raise
+
+    if op_ws is not None and value_engine != "calamine":
+        op_ws.reset_dimensions()
+
+        def _op_gen() -> Iterator[tuple[int, list[Any]]]:
+            for idx, raw_row in enumerate(op_ws.iter_rows(min_row=1, min_col=1, values_only=True), start=1):
+                yield idx, list(raw_row)
+
+        return _op_gen(), "openpyxl"
+
+    raise EngineError(ErrorCode.WORKBOOK_CORRUPT, f"could not stream cell values of sheet {sheet_name!r}")
+
+
+def _flush_fast_path_batch(
+    target_db: Any,
+    staging_table: str,
+    col_names: list[str],
+    batch: list[list[Any]],
+) -> None:
+    if not batch:
+        return
+    cols_spec = ", ".join(
+        ["'__row_num': 'INTEGER'"] + [f"'{c}': 'VARCHAR'" for c in col_names]
+    )
+    fd, tmp_name = tempfile.mkstemp(prefix="sl_fp_batch_", suffix=".csv")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        with tmp_path.open("w", encoding="utf-8", newline="") as fh:
+            writer = csv.writer(fh)
+            writer.writerows(batch)
+        _db_exec(
+            target_db,
+            f"INSERT INTO {_quote_sql_ident(staging_table)} "
+            f"SELECT * FROM read_csv(?, header=false, columns={{{cols_spec}}}, nullstr='', strict_mode=false)",
+            [str(tmp_path)],
+        )
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
+
+
+def _load_xlsx_sheet_fast_path(
+    *,
+    entry: _SheetEntry,
+    idx: int,
+    prescan: _SheetPrescan,
+    cal_wb: Any,
+    op_ws: Any,
+    value_engine: ValueEngine,
+    target_db: Any,
+    workbook_id: str,
+    batch_size: int = DEFAULT_FAST_PATH_BATCH_SIZE,
+) -> tuple[SheetData, str]:
+    max_col = max(1, prescan.max_col)
+    col_names = [f"c{i}" for i in range(1, max_col + 1)]
+    staging_table = _safe_fp_table_name(workbook_id, idx)
+    cols_ddl = ", ".join(
+        ["__row_num INTEGER"] + [f"{_quote_sql_ident(c)} VARCHAR" for c in col_names]
+    )
+    _db_exec(target_db, f"CREATE OR REPLACE TABLE {_quote_sql_ident(staging_table)} ({cols_ddl})")
+
+    row_iter, engine_used = _iter_xlsx_rows_streaming(cal_wb, op_ws, entry.name, value_engine)
+    batch: list[list[Any]] = []
+    error_by_pos: dict[tuple[int, int], CellRecord] = {(e.row, e.col): e for e in prescan.error_cells}
+    actual_max_row = 0
+
+    for row_num, raw_vals in row_iter:
+        padded: list[str] = []
+        non_empty = False
+        for c_idx in range(1, max_col + 1):
+            raw_v = raw_vals[c_idx - 1] if c_idx - 1 < len(raw_vals) else None
+            formatted = _format_fast_path_val(raw_v)
+            if formatted == "" and (row_num, c_idx) in error_by_pos:
+                formatted = str(error_by_pos[(row_num, c_idx)].value or "#N/A")
+            if formatted != "":
+                non_empty = True
+                stripped = formatted.strip()
+                if stripped in EXCEL_ERROR_TOKENS and (row_num, c_idx) not in error_by_pos:
+                    error_by_pos[(row_num, c_idx)] = CellRecord(
+                        row=row_num, col=c_idx, value=stripped, data_type="error", formula_state="error"
+                    )
+            padded.append(formatted)
+        if not non_empty and row_num > prescan.max_row:
+            continue
+        actual_max_row = row_num
+        batch.append([row_num, *padded])
+        if len(batch) >= batch_size:
+            _flush_fast_path_batch(target_db, staging_table, col_names, batch)
+            batch.clear()
+
+    if batch:
+        _flush_fast_path_batch(target_db, staging_table, col_names, batch)
+        batch.clear()
+
+    error_cells = [error_by_pos[k] for k in sorted(error_by_pos)]
+    backing = FastPathBacking(
+        db_or_conn=target_db,
+        staging_table=staging_table,
+        col_names=col_names,
+        max_row=max(actual_max_row, prescan.max_row),
+        max_col=max_col,
+        error_cells=error_cells,
+    )
+    sheet = SheetData(
+        name=entry.name,
+        index=idx,
+        state=entry.state,
+        hidden_rows=set(prescan.hidden_rows),
+        hidden_cols=set(prescan.hidden_cols),
+        autofilter_ref=prescan.autofilter_ref,
+        declared_dimension=prescan.declared_dimension,
+        fast_path=backing,
+    )
+    return sheet, engine_used
+
+
+def _load_xlsx(
+    p: Path,
+    value_engine: ValueEngine = "auto",
+    *,
+    db: Any | None = None,
+    db_factory: Callable[[], Any] | None = None,
+    workbook_id: str = "wb_01",
+    row_threshold: int = DEFAULT_FAST_PATH_ROW_THRESHOLD,
+) -> WorkbookData:
     try:
         zf = zipfile.ZipFile(p)
     except zipfile.BadZipFile as exc:
@@ -616,6 +1314,7 @@ def _load_xlsx(p: Path, value_engine: ValueEngine = "auto") -> WorkbookData:
             f"{p.name} is not an OOXML zip package (encrypted, legacy .xls, or corrupt): {exc}",
         ) from exc
 
+    owned_conns: list[Any] = []
     with zf:
         names = zf.namelist()
         if "xl/workbook.xml" not in names:
@@ -642,16 +1341,34 @@ def _load_xlsx(p: Path, value_engine: ValueEngine = "auto") -> WorkbookData:
         engines_used: set[str] = set()
         sheets: list[SheetData] = []
         for idx, entry in enumerate(entries):
-            sheet = SheetData(name=entry.name, index=idx, state=entry.state)
             if entry.part not in names:
-                sheets.append(sheet)
+                sheets.append(SheetData(name=entry.name, index=idx, state=entry.state))
                 continue
+
+            # Lightweight streaming XML pre-scan checks row count, empty <mergeCells>, and <f> presence.
+            prescan = _prescan_sheet_xml(zf, entry.part)
+            op_ws = op_wb[entry.name] if (op_wb is not None and entry.name in op_wb.sheetnames) else None
+
+            if (not prescan.has_merges) and (not prescan.has_formulas) and prescan.max_row > row_threshold:
+                target_db = _resolve_fast_path_db(db, db_factory, owned_conns)
+                fp_sheet, eng = _load_xlsx_sheet_fast_path(
+                    entry=entry,
+                    idx=idx,
+                    prescan=prescan,
+                    cal_wb=cal_wb,
+                    op_ws=op_ws,
+                    value_engine=value_engine,
+                    target_db=target_db,
+                    workbook_id=workbook_id,
+                )
+                engines_used.add(eng)
+                sheets.append(fp_sheet)
+                continue
+
+            sheet = SheetData(name=entry.name, index=idx, state=entry.state)
             raw_cells = _scan_sheet_xml(zf, entry.part, sheet)
             comments = _comments_for_sheet(zf, entry.part)
 
-            op_ws = None
-            if op_wb is not None and entry.name in op_wb.sheetnames:
-                op_ws = op_wb[entry.name]
             grid: list[list[Any]] | None = None
             if cal_wb is not None:
                 try:
@@ -682,18 +1399,19 @@ def _load_xlsx(p: Path, value_engine: ValueEngine = "auto") -> WorkbookData:
             sheets.append(sheet)
 
         if op_wb is not None:
-            try:
-                op_wb.close()
-            except Exception:  # pragma: no cover
-                pass
+            op_wb.close()
         if cal_wb is not None:
-            try:
-                cal_wb.close()
-            except Exception:  # pragma: no cover
-                pass
+            cal_wb.close()
 
         engine = "calamine" if engines_used <= {"calamine"} else ("openpyxl" if engines_used == {"openpyxl"} else "mixed")
-        return WorkbookData(path=p, format="xlsx", sheets=sheets, complex_objects=_complex_objects(names), value_engine=engine)
+        return WorkbookData(
+            path=p,
+            format="xlsx",
+            sheets=sheets,
+            complex_objects=_complex_objects(names),
+            value_engine=engine,
+            _owned_conns=owned_conns,
+        )
 
 
 def _build_cell(

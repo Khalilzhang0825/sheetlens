@@ -71,6 +71,7 @@ export const ERROR_CODES = {
   WORKBOOK_NOT_FOUND: "WORKBOOK_NOT_FOUND",
   WORKBOOK_CORRUPT: "WORKBOOK_CORRUPT",
   UNSUPPORTED_FORMAT: "UNSUPPORTED_FORMAT",
+  FILE_TOO_LARGE: "FILE_TOO_LARGE",
   SHEET_NOT_FOUND: "SHEET_NOT_FOUND",
   REGION_NOT_FOUND: "REGION_NOT_FOUND",
   INVALID_RANGE: "INVALID_RANGE",
@@ -104,7 +105,14 @@ export const PRIMITIVE_TOOLS = [
 
 export type PrimitiveToolName = (typeof PRIMITIVE_TOOLS)[number];
 
-export const INTERNAL_RPCS = ["_viewport_slice", "_ping"] as const;
+export const INTERNAL_RPCS = [
+  "_viewport_slice",
+  "_ping",
+  "_add_workbook",
+  "_remove_workbook",
+  "_list_workbooks",
+  "_promote_workbook",
+] as const;
 export type InternalRpcName = (typeof INTERNAL_RPCS)[number];
 
 export const RUNTIME_ONLY_TOOLS = new Set<string>(["request_clarification"]);
@@ -201,6 +209,16 @@ export type ProvenanceGranularity = Static<typeof ProvenanceGranularitySchema>;
 
 export const WorkbookFormatSchema = oneOf(["xlsx", "csv"]);
 export type WorkbookFormat = Static<typeof WorkbookFormatSchema>;
+
+export const WorkbookSourceKindSchema = oneOf(["uploaded", "promoted_derived"]);
+export type WorkbookSourceKind = Static<typeof WorkbookSourceKindSchema>;
+
+export const RecalcStatusSchema = oneOf([
+  "recalculated_verified",
+  "static_only_uncached",
+  "not_applicable",
+]);
+export type RecalcStatus = Static<typeof RecalcStatusSchema>;
 
 export const SheetStateSchema = oneOf(["visible", "hidden", "veryHidden"]);
 export type SheetState = Static<typeof SheetStateSchema>;
@@ -347,11 +365,43 @@ export const ComplexObjectsSchema = obj({
 });
 export type ComplexObjects = Static<typeof ComplexObjectsSchema>;
 
+export const WorkbookOverviewItemSchema = obj({
+  workbook_id: str(),
+  filename: str(),
+  format: WorkbookFormatSchema,
+  sha256: str(),
+  sheet_names: opt(arr(str())),
+  row_counts: opt(map(int())),
+  col_counts: opt(map(int())),
+  fast_path: opt(bool()),
+  has_complex_objects: opt(ComplexObjectsSchema),
+  source_kind: opt(WorkbookSourceKindSchema),
+  recalc_status: opt(nullable(RecalcStatusSchema)),
+});
+export type WorkbookOverviewItem = Static<typeof WorkbookOverviewItemSchema>;
+
+export interface WorkbookEntryInfo {
+  workbook_id: string;
+  filename: string;
+  format: WorkbookFormat;
+  sha256: string;
+  sheet_names: string[];
+  row_counts: Record<string, number>;
+  col_counts: Record<string, number>;
+  fast_path: boolean;
+  has_complex_objects: ComplexObjects;
+  source_kind: WorkbookSourceKind;
+  recalc_status?: RecalcStatus | null;
+  path: string;
+  size_bytes: number;
+}
+
 // ---------------------------------------------------------------------------
 // 1. inspect_workbook
 // ---------------------------------------------------------------------------
 
 export const InspectWorkbookParamsSchema = obj({
+  workbook_id: opt(str({ description: "Target workbook_id (defaults to 'wb_01')" })),
   sheets: opt(arr(str())),
 });
 export type InspectWorkbookParams = Static<typeof InspectWorkbookParamsSchema>;
@@ -386,10 +436,13 @@ export const SheetMapSchema = obj({
 export type SheetMap = Static<typeof SheetMapSchema>;
 
 export const InspectWorkbookDataSchema = obj({
+  workbook_id: opt(str()),
   format: WorkbookFormatSchema,
   workbook_name: str(),
   has_complex_objects: ComplexObjectsSchema,
+  fast_path: opt(bool()),
   sheets: arr(SheetMapSchema),
+  workbooks: opt(nullable(arr(WorkbookOverviewItemSchema))),
 });
 export type InspectWorkbookData = Static<typeof InspectWorkbookDataSchema>;
 
@@ -398,6 +451,12 @@ export type InspectWorkbookData = Static<typeof InspectWorkbookDataSchema>;
 // ---------------------------------------------------------------------------
 
 export const SearchWorkbookParamsSchema = obj({
+  workbook_id: opt(
+    str({
+      description:
+        "Target workbook_id (defaults to 'wb_01'; pass 'all' to search across all loaded workbooks)",
+    }),
+  ),
   query: str({ minLength: 1 }),
   mode: opt(oneOf(["substring", "regex"], { default: "substring" })),
   scope: opt(oneOf(["values", "formulas", "comments", "all"], { default: "all" })),
@@ -407,6 +466,7 @@ export const SearchWorkbookParamsSchema = obj({
 export type SearchWorkbookParams = Static<typeof SearchWorkbookParamsSchema>;
 
 export const SearchMatchSchema = obj({
+  workbook_id: opt(str()),
   sheet: str(),
   cell: str(),
   match_in: oneOf(["values", "formulas", "comments"]),
@@ -419,6 +479,7 @@ export const SearchMatchSchema = obj({
 export type SearchMatch = Static<typeof SearchMatchSchema>;
 
 export const SearchWorkbookDataSchema = obj({
+  workbook_id: opt(str()),
   total_matches: int(),
   truncated: bool(),
   matches: arr(SearchMatchSchema),
@@ -430,6 +491,7 @@ export type SearchWorkbookData = Static<typeof SearchWorkbookDataSchema>;
 // ---------------------------------------------------------------------------
 
 export const PeekRegionParamsSchema = obj({
+  workbook_id: opt(str({ description: "Target workbook_id (defaults to 'wb_01')" })),
   sheet: str(),
   range: str({ description: "A1 range, e.g. 'A1:F30'" }),
   max_rows: opt(int({ minimum: 1, default: PEEK_DEFAULT_ROWS, description: "Clamped to 40" })),
@@ -466,6 +528,7 @@ export const RegionHazardsSchema = obj({
 export type RegionHazards = Static<typeof RegionHazardsSchema>;
 
 export const PeekRegionDataSchema = obj({
+  workbook_id: opt(str()),
   sheet: str(),
   requested_range: str(),
   range: str(),
@@ -489,6 +552,7 @@ export const UnpivotSpecSchema = obj({
 export type UnpivotSpec = Static<typeof UnpivotSpecSchema>;
 
 export const NormalizeRegionParamsSchema = obj({
+  workbook_id: opt(str({ description: "Target workbook_id (defaults to 'wb_01')" })),
   sheet: str(),
   region_id: opt(str()),
   data_range: opt(str()),
@@ -545,6 +609,7 @@ export const ReconciliationCheckSchema = obj({
 export type ReconciliationCheck = Static<typeof ReconciliationCheckSchema>;
 
 export const NormalizeRegionDataSchema = obj({
+  workbook_id: opt(str()),
   table_id: str(),
   table_name: str(),
   version: int({ minimum: 1 }),
@@ -581,6 +646,7 @@ export const QueryColumnSchema = obj({
 export type QueryColumn = Static<typeof QueryColumnSchema>;
 
 export const ProvenanceCellGroupSchema = obj({
+  workbook_id: opt(nullable(str())),
   table_id: str(),
   sheet: str(),
   row: int(),
@@ -589,6 +655,7 @@ export const ProvenanceCellGroupSchema = obj({
 export type ProvenanceCellGroup = Static<typeof ProvenanceCellGroupSchema>;
 
 export const ProvenanceRowRangeSchema = obj({
+  workbook_id: opt(nullable(str())),
   table_id: str(),
   sheet: str(),
   group_key: opt(map(JsonScalarSchema)),
@@ -597,6 +664,7 @@ export const ProvenanceRowRangeSchema = obj({
 export type ProvenanceRowRange = Static<typeof ProvenanceRowRangeSchema>;
 
 export const ProvenanceSummaryRowSchema = obj({
+  workbook_id: opt(nullable(str())),
   table_id: str(),
   sheet: str(),
   row: int(),
@@ -607,6 +675,7 @@ export type ProvenanceSummaryRow = Static<typeof ProvenanceSummaryRowSchema>;
 export const ProvenanceSchema = obj({
   granularity: ProvenanceGranularitySchema,
   tables: arr(str()),
+  workbooks: opt(map(str())),
   exact_cells: opt(nullable(arr(ProvenanceCellGroupSchema))),
   group_ranges: opt(nullable(arr(ProvenanceRowRangeSchema))),
   excluded_summary_rows: opt(arr(ProvenanceSummaryRowSchema)),
@@ -733,6 +802,7 @@ export type RequestClarificationData = Static<typeof RequestClarificationDataSch
 // ---------------------------------------------------------------------------
 
 export const ViewportSliceParamsSchema = obj({
+  workbook_id: opt(str({ description: "Target workbook_id (defaults to 'wb_01')" })),
   sheet: str(),
   start_row: int({ minimum: 1 }),
   end_row: int({ minimum: 1 }),
@@ -754,12 +824,58 @@ export interface ViewportRow {
 }
 
 export interface ViewportSliceData {
+  workbook_id?: string;
   sheet: string;
   start_row: number;
   end_row: number;
   total_rows: number;
   has_more: boolean;
   rows: ViewportRow[];
+}
+
+export interface AddWorkbookParams {
+  path: string;
+  workbook_id?: string;
+  filename?: string;
+  max_upload_mb?: number;
+  fast_path_row_threshold?: number;
+}
+
+export interface AddWorkbookData {
+  workbook: WorkbookEntryInfo;
+  workbooks: WorkbookEntryInfo[];
+}
+
+export interface RemoveWorkbookParams {
+  workbook_id: string;
+}
+
+export interface RemoveWorkbookData {
+  removed_workbook_id: string;
+  workbooks: WorkbookEntryInfo[];
+}
+
+export interface ListWorkbooksParams {}
+
+export interface ListWorkbooksData {
+  workbooks: WorkbookEntryInfo[];
+}
+
+export interface PromoteWorkbookParams {
+  artifact_path: string;
+  filename?: string;
+  recalc_status?: RecalcStatus;
+  allow_uncached_formulas?: boolean;
+  max_upload_mb?: number;
+  fast_path_row_threshold?: number;
+}
+
+export interface PromoteWorkbookData {
+  workbook: WorkbookEntryInfo | null;
+  workbooks: WorkbookEntryInfo[];
+  recalc_status: RecalcStatus;
+  uncached_formulas: number;
+  promoted: boolean;
 }
 
 export interface PingParams {}
@@ -781,6 +897,7 @@ export interface PingData {
   session_dir: string;
   workbook_path: string | null;
   workbook_loaded: boolean;
+  workbooks?: string[];
   duckdb: DuckDBStatus;
   registered_tools: string[];
 }
@@ -790,6 +907,7 @@ export interface PingData {
 // ---------------------------------------------------------------------------
 
 export interface AuditTableEntry {
+  workbook_id?: string;
   table_id: string;
   table_name: string;
   version: number;

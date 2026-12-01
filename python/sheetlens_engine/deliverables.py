@@ -64,7 +64,7 @@ DeliverableExporter = Callable[[ExportDeliverableParams, SessionContext, Runtime
 
 _EXPORTERS: dict[str, DeliverableExporter] = {}
 
-INTERNAL_SRC_COLS = frozenset({"__src_sheet", "__src_row", "__src_col"})
+INTERNAL_SRC_COLS = frozenset({"__src_workbook", "__src_sheet", "__src_row", "__src_col"})
 _UNSAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._\-\u4e00-\u9fff]+")
 _INVALID_SHEET_TITLE_RE = re.compile(r"[:\\/?*\[\]]")
 

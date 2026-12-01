@@ -28,17 +28,22 @@ import type {
   SummaryRowRef,
   ToolEnvelope,
   VerificationBasis,
+  WorkbookEntryInfo,
   WorkbookFormat,
+  WorkbookOverviewItem,
 } from "../contracts.js";
 
 export interface WorkbookMetaRecord {
+  workbook_id?: string;
   format: WorkbookFormat;
   workbook_name: string;
   has_complex_objects: ComplexObjects;
+  fast_path?: boolean;
   sheets: SheetMap[];
 }
 
 export interface NormalizedTableRecord {
+  workbook_id: string;
   table_id: string;
   table_name: string;
   version: number;
@@ -74,6 +79,7 @@ export interface ExecutedQueryRecord {
 }
 
 export interface TouchedRegionHazard {
+  workbook_id?: string;
   tool: string;
   sheet: string;
   range?: string;
@@ -89,6 +95,8 @@ export interface SerializedSessionLedger {
   version: 1;
   sessionId: string;
   workbookMeta: WorkbookMetaRecord | null;
+  workbookMetas?: Array<[string, WorkbookMetaRecord]>;
+  workbooks?: WorkbookEntryInfo[];
   exploreCallCount: number;
   tableVersions: NormalizedTableRecord[];
   executedQueries: ExecutedQueryRecord[];
@@ -120,6 +128,7 @@ export interface MechanicalAuditTrailer {
 
 function toAuditTableEntry(rec: NormalizedTableRecord): AuditTableEntry {
   return {
+    workbook_id: rec.workbook_id || "wb_01",
     table_id: rec.table_id,
     table_name: rec.table_name,
     version: rec.version,
@@ -164,6 +173,8 @@ function extractMismatches(rec: NormalizedTableRecord): ReconciliationMismatch[]
 export class SessionLedger {
   readonly sessionId: string;
   workbookMeta: WorkbookMetaRecord | null = null;
+  readonly workbookMetas = new Map<string, WorkbookMetaRecord>();
+  readonly workbooks = new Map<string, WorkbookEntryInfo>();
   exploreCallCount = 0;
 
   readonly tableVersions: NormalizedTableRecord[] = [];
@@ -183,6 +194,34 @@ export class SessionLedger {
 
   constructor(sessionId: string) {
     this.sessionId = sessionId;
+  }
+
+  syncWorkbooks(entries: readonly WorkbookEntryInfo[]): void {
+    this.workbooks.clear();
+    for (const entry of entries) {
+      this.workbooks.set(entry.workbook_id, structuredClone(entry));
+    }
+  }
+
+  registerWorkbookEntry(entry: WorkbookEntryInfo): void {
+    this.workbooks.set(entry.workbook_id, structuredClone(entry));
+  }
+
+  removeWorkbookEntry(workbookId: string): boolean {
+    this.workbookMetas.delete(workbookId);
+    return this.workbooks.delete(workbookId);
+  }
+
+  listWorkbooks(): WorkbookEntryInfo[] {
+    return [...this.workbooks.values()].map((w) => structuredClone(w));
+  }
+
+  resolveWorkbook(workbookId = "wb_01"): WorkbookEntryInfo | undefined {
+    return this.workbooks.get(workbookId);
+  }
+
+  getWorkbookMeta(workbookId = "wb_01"): WorkbookMetaRecord | null {
+    return this.workbookMetas.get(workbookId) ?? (workbookId === "wb_01" ? this.workbookMeta : null);
   }
 
   getAllowedTables(): string[] {
@@ -249,6 +288,8 @@ export class SessionLedger {
       version: 1,
       sessionId: this.sessionId,
       workbookMeta: this.workbookMeta ? structuredClone(this.workbookMeta) : null,
+      workbookMetas: [...this.workbookMetas.entries()].map(([k, v]) => [k, structuredClone(v)]),
+      workbooks: [...this.workbooks.values()].map((w) => structuredClone(w)),
       exploreCallCount: this.exploreCallCount,
       tableVersions: structuredClone(this.tableVersions),
       executedQueries: [...this.executedQueries.values()].map((q) => structuredClone(q)),
@@ -268,12 +309,21 @@ export class SessionLedger {
   static fromJSON(raw: SerializedSessionLedger): SessionLedger {
     const ledger = new SessionLedger(raw.sessionId);
     ledger.workbookMeta = raw.workbookMeta ? structuredClone(raw.workbookMeta) : null;
+    for (const [wbId, meta] of raw.workbookMetas ?? []) {
+      ledger.workbookMetas.set(wbId, structuredClone(meta));
+    }
+    for (const wb of raw.workbooks ?? []) {
+      ledger.workbooks.set(wb.workbook_id, structuredClone(wb));
+    }
     ledger.exploreCallCount = Number(raw.exploreCallCount ?? 0);
     ledger.criticUnresolvedConflict = Boolean(raw.criticUnresolvedConflict);
     ledger.currentPlan = raw.currentPlan ? structuredClone(raw.currentPlan) : null;
 
     for (const tv of raw.tableVersions ?? []) {
       const copy = structuredClone(tv);
+      if (!copy.workbook_id) {
+        copy.workbook_id = "wb_01";
+      }
       ledger.tableVersions.push(copy);
       if (copy.toolCallId) {
         ledger.toolCallToTableVersion.set(copy.toolCallId, copy);
@@ -323,12 +373,22 @@ export class SessionLedger {
         if (envelope.status === "ok") {
           this.exploreCallCount += 1;
           const data = envelope.data as InspectWorkbookData;
-          this.workbookMeta = {
+          const wbId = data.workbook_id ?? "wb_01";
+          const meta: WorkbookMetaRecord = {
+            workbook_id: wbId,
             format: data.format,
             workbook_name: data.workbook_name,
             has_complex_objects: data.has_complex_objects ?? {},
+            fast_path: data.fast_path,
             sheets: data.sheets ?? [],
           };
+          this.workbookMetas.set(wbId, meta);
+          if (wbId === "wb_01" || !this.workbookMeta) {
+            this.workbookMeta = meta;
+          }
+          if (Array.isArray(data.workbooks)) {
+            this.mergeWorkbookOverview(data.workbooks);
+          }
           for (const sheet of data.sheets ?? []) {
             if (
               sheet.hidden_rows > 0 ||
@@ -339,6 +399,7 @@ export class SessionLedger {
               envelope.gates_and_traps.length > 0
             ) {
               this.upsertTouchedHazard({
+                workbook_id: wbId,
                 tool: "inspect_workbook",
                 sheet: sheet.name,
                 range: sheet.dimensions ?? undefined,
@@ -413,6 +474,7 @@ export class SessionLedger {
               : (existingActive ? existingActive.version + 1 : 1);
 
           const rec: NormalizedTableRecord = {
+            workbook_id: data.workbook_id ?? params.workbook_id ?? "wb_01",
             table_id: tableId,
             table_name: data.table_name ?? params.table_name ?? tableId,
             version,
@@ -520,6 +582,27 @@ export class SessionLedger {
         }
         break;
       }
+    }
+  }
+
+  private mergeWorkbookOverview(items: readonly WorkbookOverviewItem[]): void {
+    for (const item of items) {
+      const existing = this.workbooks.get(item.workbook_id);
+      this.workbooks.set(item.workbook_id, {
+        workbook_id: item.workbook_id,
+        filename: item.filename,
+        format: item.format,
+        sha256: item.sha256,
+        sheet_names: item.sheet_names ?? existing?.sheet_names ?? [],
+        row_counts: item.row_counts ?? existing?.row_counts ?? {},
+        col_counts: item.col_counts ?? existing?.col_counts ?? {},
+        fast_path: item.fast_path ?? existing?.fast_path ?? false,
+        has_complex_objects: item.has_complex_objects ?? existing?.has_complex_objects ?? {},
+        source_kind: item.source_kind ?? existing?.source_kind ?? "uploaded",
+        recalc_status: item.recalc_status ?? existing?.recalc_status ?? null,
+        path: existing?.path ?? "",
+        size_bytes: existing?.size_bytes ?? 0,
+      });
     }
   }
 

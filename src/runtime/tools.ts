@@ -76,7 +76,20 @@ function formatEnvelopeForModel(toolName: string, envelope: ToolEnvelope<any>): 
     case "inspect_workbook": {
       if (envelope.status === "ok") {
         const d = envelope.data as InspectWorkbookData;
-        parts.push(`workbook=${d.workbook_name} format=${d.format} complex=${JSON.stringify(d.has_complex_objects)}`);
+        const wbTag = d.workbook_id ? `workbook_id=${d.workbook_id} ` : "";
+        const fastTag = d.fast_path ? " fast_path=true" : "";
+        parts.push(
+          `${wbTag}workbook=${d.workbook_name} format=${d.format}${fastTag} complex=${JSON.stringify(d.has_complex_objects)}`,
+        );
+        if (Array.isArray(d.workbooks) && d.workbooks.length > 1) {
+          const overview = d.workbooks
+            .map(
+              (w) =>
+                `${w.workbook_id}(${w.filename}, sheets=${(w.sheet_names ?? []).length}${w.fast_path ? ", fast_path" : ""})`,
+            )
+            .join("; ");
+          parts.push(`  workbooks=[${overview}]`);
+        }
         for (const s of d.sheets ?? []) {
           const regionStr = (s.regions ?? [])
             .map((r) => `${r.region_id}(${r.range}, headers=${JSON.stringify(r.header_rows ?? [])}, summaries=${(r.summary_rows ?? []).length})`)
@@ -97,9 +110,13 @@ function formatEnvelopeForModel(toolName: string, envelope: ToolEnvelope<any>): 
     case "search_workbook": {
       if (envelope.status === "ok") {
         const d = envelope.data as SearchWorkbookData;
-        parts.push(`total_matches=${d.total_matches} truncated=${d.truncated}`);
+        const wbTag = d.workbook_id ? `workbook_id=${d.workbook_id} ` : "";
+        parts.push(`${wbTag}total_matches=${d.total_matches} truncated=${d.truncated}`);
         for (const m of (d.matches ?? []).slice(0, 30)) {
-          parts.push(`  ${m.sheet}!${m.cell} (${m.match_in}): ${JSON.stringify(m.value)}${m.formula ? ` formula=${m.formula}` : ""} | ${m.row_preview}`);
+          const mWb = m.workbook_id && d.workbook_id === "all" ? `${m.workbook_id}:` : "";
+          parts.push(
+            `  ${mWb}${m.sheet}!${m.cell} (${m.match_in}): ${JSON.stringify(m.value)}${m.formula ? ` formula=${m.formula}` : ""} | ${m.row_preview}`,
+          );
         }
       } else {
         parts.push(JSON.stringify(envelope.data));
@@ -110,8 +127,9 @@ function formatEnvelopeForModel(toolName: string, envelope: ToolEnvelope<any>): 
     case "peek_region": {
       if (envelope.status === "ok") {
         const d = envelope.data as PeekRegionData;
+        const wbTag = d.workbook_id ? `workbook_id=${d.workbook_id} ` : "";
         parts.push(
-          `sheet="${d.sheet}" range=${d.range} rows_returned=${d.rows_returned} truncated=${d.truncated} hazards=${JSON.stringify(d.hazards)}`,
+          `${wbTag}sheet="${d.sheet}" range=${d.range} rows_returned=${d.rows_returned} truncated=${d.truncated} hazards=${JSON.stringify(d.hazards)}`,
         );
         for (const row of d.rows ?? []) {
           const cells = row.cells

@@ -210,6 +210,14 @@ def scan_formula_fidelity(
     *,
     excluded_rows: set[int] = frozenset(),  # type: ignore[assignment]
 ) -> Gate4Scan:
+    if sheet.fast_path is not None:
+        fp_errors = [
+            rec
+            for rec in sheet.fast_path.error_cells
+            if r1 <= rec.row <= r2 and c1 <= rec.col <= c2 and rec.row not in excluded_rows
+        ]
+        return Gate4Scan(formula_errors=fp_errors, uncached_formulas=[])
+
     errors: list[CellRecord] = []
     uncached: list[CellRecord] = []
     for r in range(r1, r2 + 1):

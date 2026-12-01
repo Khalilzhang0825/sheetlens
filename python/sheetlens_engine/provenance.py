@@ -227,7 +227,7 @@ def validate_and_parse_sql(sql: str) -> ParsedQuery:
 
     ref_cols = [c.name for c in tree.find_all(exp.Column) if c.name]
     has_star = any(isinstance(n, exp.Star) for n in tree.walk())
-    uses_src = bool(re.search(r"\b__src_(?:sheet|row|col)\b", sql))
+    uses_src = bool(re.search(r"\b__src_(?:workbook|sheet|row|col)\b", sql))
     return ParsedQuery(
         tree=tree,
         physical_tables=dedup_tables,
@@ -283,9 +283,16 @@ def _mapped_cells_for_row(
     return chosen
 
 
-def _excluded_summary_rows(tables: Sequence[CanonicalTableRecord]) -> list[ProvenanceSummaryRow]:
+def _table_workbook_id(table: CanonicalTableRecord) -> str:
+    return table.workbook_id or str(table.source_coordinates.get("__src_workbook") or "wb_01")
+
+
+def _excluded_summary_rows(
+    tables: Sequence[CanonicalTableRecord], *, include_workbook_id: bool = False
+) -> list[ProvenanceSummaryRow]:
     out: list[ProvenanceSummaryRow] = []
     for t in tables:
+        wb_id = _table_workbook_id(t) if include_workbook_id else None
         for s in t.excluded_summary_rows:
             out.append(
                 ProvenanceSummaryRow(
@@ -293,6 +300,7 @@ def _excluded_summary_rows(tables: Sequence[CanonicalTableRecord]) -> list[Prove
                     sheet=t.sheet,
                     row=int(s["row"]),
                     level=s["level"],
+                    workbook_id=wb_id,
                 )
             )
     return out
@@ -375,6 +383,8 @@ def _build_group_compressed_provenance(
     table: CanonicalTableRecord,
     referenced_cols: Sequence[str],
     excluded_summaries: list[ProvenanceSummaryRow],
+    *,
+    include_workbook_id: bool = False,
 ) -> Provenance | None:
     """Strictly whitelisted single-table aggregation -> ``group_compressed``.
 
@@ -425,6 +435,8 @@ def _build_group_compressed_provenance(
 
     group_ranges: list[ProvenanceRowRange] = []
     sample_cells: list[str] = []
+    tbl_wb_id = _table_workbook_id(table)
+    item_wb_id = tbl_wb_id if include_workbook_id else None
     for row in rows:
         if group_keys:
             key_dict = {group_keys[i]: _json_scalar(row[i]) for i in range(len(group_keys))}
@@ -439,6 +451,7 @@ def _build_group_compressed_provenance(
                 sheet=table.sheet,
                 group_key=key_dict,
                 row_ranges=compressed,
+                workbook_id=item_wb_id,
             )
         )
         if len(sample_cells) < 10 and raw_src_rows:
@@ -449,6 +462,7 @@ def _build_group_compressed_provenance(
     return Provenance(
         granularity="group_compressed",
         tables=[table.table_id],
+        workbooks={table.table_id: tbl_wb_id},
         group_ranges=group_ranges,
         excluded_summary_rows=excluded_summaries,
         sample_cells=sample_cells,
@@ -483,14 +497,19 @@ def compute_provenance(
     db: SessionDB,
     parsed: ParsedQuery,
     tables: Sequence[CanonicalTableRecord],
+    *,
+    multi_workbook: bool = False,
 ) -> Provenance:
     """Compute honest 3-tier Cell Provenance (``row_exact`` / ``group_compressed`` / ``query_scoped``)."""
-    excluded = _excluded_summary_rows(tables)
+    wb_map = {t.table_id: _table_workbook_id(t) for t in tables}
+    include_item_wb = multi_workbook or any(wb != "wb_01" for wb in wb_map.values())
+    excluded = _excluded_summary_rows(tables, include_workbook_id=include_item_wb)
     ref_cols = parsed.referenced_columns
 
     is_single_simple, is_agg = _is_whitelisted_single_table_select(parsed.tree)
     if is_single_simple and len(tables) == 1:
         tbl = tables[0]
+        item_wb_id = wb_map[tbl.table_id] if include_item_wb else None
         assert isinstance(parsed.tree, exp.Select)
         small_rows = _fetch_single_table_contributing_rows(db, parsed.tree, tbl, is_aggregated=is_agg)
         if small_rows is not None:
@@ -499,7 +518,13 @@ def compute_provenance(
             for r, src_col in small_rows:
                 cells = _mapped_cells_for_row(tbl, r, ref_cols, src_col_override=src_col)
                 exact_groups.append(
-                    ProvenanceCellGroup(table_id=tbl.table_id, sheet=tbl.sheet, row=r, cells=cells)
+                    ProvenanceCellGroup(
+                        table_id=tbl.table_id,
+                        sheet=tbl.sheet,
+                        row=r,
+                        cells=cells,
+                        workbook_id=item_wb_id,
+                    )
                 )
                 for c in cells:
                     if len(sample_cells) < 12 and c not in sample_cells:
@@ -507,6 +532,7 @@ def compute_provenance(
             return Provenance(
                 granularity="row_exact",
                 tables=[tbl.table_id],
+                workbooks=wb_map,
                 exact_cells=exact_groups,
                 group_ranges=[
                     ProvenanceRowRange(
@@ -514,6 +540,7 @@ def compute_provenance(
                         sheet=tbl.sheet,
                         group_key={},
                         row_ranges=compress_row_ranges([r for r, _ in small_rows]),
+                        workbook_id=item_wb_id,
                     )
                 ],
                 excluded_summary_rows=excluded,
@@ -521,7 +548,9 @@ def compute_provenance(
             )
 
         if is_agg:
-            grouped = _build_group_compressed_provenance(db, parsed.tree, tbl, ref_cols, excluded)
+            grouped = _build_group_compressed_provenance(
+                db, parsed.tree, tbl, ref_cols, excluded, include_workbook_id=include_item_wb
+            )
             if grouped is not None:
                 return grouped
 
@@ -542,6 +571,7 @@ def compute_provenance(
                 sheet=tbl.sheet,
                 group_key={},
                 row_ranges=ranges,
+                workbook_id=wb_map[tbl.table_id] if include_item_wb else None,
             )
         )
         if len(sample_cells) < 10 and ranges:
@@ -552,6 +582,7 @@ def compute_provenance(
     return Provenance(
         granularity="query_scoped",
         tables=[t.table_id for t in tables],
+        workbooks=wb_map,
         group_ranges=scoped_ranges,
         excluded_summary_rows=excluded,
         sample_cells=sample_cells,

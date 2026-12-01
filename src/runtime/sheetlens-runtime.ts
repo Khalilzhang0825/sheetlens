@@ -12,18 +12,24 @@ import type { Api, AssistantMessage, Model, ToolResultMessage } from "@earendil-
 import {
   ERROR_CODES,
   UPDATE_PLAN_TOOL_NAME,
+  type AddWorkbookData,
+  type AddWorkbookParams,
   type CriticVerdictRecord,
   type ExportDeliverableParams,
   type NormalizeRegionParams,
   type PeekRegionData,
   type PlanSnapshot,
+  type PromoteWorkbookData,
+  type PromoteWorkbookParams,
   type QueryCanonicalParams,
+  type RemoveWorkbookData,
   type RequestClarificationData,
   type RequestClarificationParams,
   type SearchWorkbookData,
   type SearchWorkbookParams,
   type ToolEnvelope,
   type UpdatePlanParams,
+  type WorkbookEntryInfo,
 } from "../contracts.js";
 import { WorkerSupervisor, type WorkerSupervisorOptions } from "../worker/supervisor.js";
 import type { ClarificationHandler } from "./clarification.js";
@@ -139,6 +145,7 @@ export interface SheetLensRuntimeOptions {
   sessionId?: string;
   sessionDir?: string;
   workbookPath?: string;
+  additionalWorkbooks?: Array<string | AddWorkbookParams>;
   mode?: SheetLensRuntimeMode;
   model?: Model<Api>;
   thinkingLevel?: ThinkingLevelOption;
@@ -364,6 +371,8 @@ export class SheetLensRuntime {
   private criticThinkingStartMs: number | null = null;
   private readonly pendingToolArgs = new Map<string, unknown>();
   private readonly turnToolsCalled = new Set<string>();
+  private readonly initialAdditionalWorkbooks: AddWorkbookParams[];
+  private initialWorkbooksSynced = false;
   private readonly loadedPlaybooks = new Set<string>();
   private readonly pendingPreloadPlaybooks: string[] = [];
 
@@ -465,6 +474,9 @@ export class SheetLensRuntime {
     this.clarificationHandler = options.clarificationHandler;
     this.memoryDir = resolveSafeMemoryDir(options, this.sessionDir);
     this.workspaceRoot = options.workspaceRoot;
+    this.initialAdditionalWorkbooks = (options.additionalWorkbooks ?? []).map((entry) =>
+      typeof entry === "string" ? { path: entry } : { ...entry },
+    );
 
     this.supervisor = new WorkerSupervisor({
       ...options.supervisorOptions,
@@ -577,7 +589,73 @@ export class SheetLensRuntime {
   }
 
   async startWorker() {
-    return this.supervisor.start();
+    const ping = await this.supervisor.start();
+    await this.ensureWorkspaceWorkbooksSynced();
+    return ping;
+  }
+
+  async ensureWorkspaceWorkbooksSynced(): Promise<void> {
+    if (this.initialWorkbooksSynced) {
+      return;
+    }
+    this.initialWorkbooksSynced = true;
+    await this.supervisor.ensureStarted();
+    for (const wb of this.initialAdditionalWorkbooks) {
+      const env = await this.supervisor.addWorkbook(wb);
+      if (env.status === "ok" && Array.isArray(env.data?.workbooks)) {
+        this.ledger.syncWorkbooks(env.data.workbooks);
+      } else {
+        throw new Error(
+          `Failed to register additional workbook '${wb.path}': ${env.error_code ?? env.status} ${JSON.stringify(env.data)}`,
+        );
+      }
+    }
+    const listed = await this.supervisor.listWorkbooks();
+    if (listed.status === "ok" && Array.isArray(listed.data?.workbooks)) {
+      this.ledger.syncWorkbooks(listed.data.workbooks);
+    }
+  }
+
+  async addWorkbook(params: AddWorkbookParams | string): Promise<ToolEnvelope<AddWorkbookData>> {
+    await this.ensureWorkspaceWorkbooksSynced();
+    const normalized: AddWorkbookParams = typeof params === "string" ? { path: params } : params;
+    const env = await this.supervisor.addWorkbook(normalized);
+    if (env.status === "ok" && Array.isArray(env.data?.workbooks)) {
+      this.ledger.syncWorkbooks(env.data.workbooks);
+      this.persistLedger();
+    }
+    return env;
+  }
+
+  async removeWorkbook(workbookId: string): Promise<ToolEnvelope<RemoveWorkbookData>> {
+    await this.ensureWorkspaceWorkbooksSynced();
+    const env = await this.supervisor.removeWorkbook({ workbook_id: workbookId });
+    if (env.status === "ok" && Array.isArray(env.data?.workbooks)) {
+      this.ledger.removeWorkbookEntry(workbookId);
+      this.ledger.syncWorkbooks(env.data.workbooks);
+      this.persistLedger();
+    }
+    return env;
+  }
+
+  async listWorkbooks(): Promise<WorkbookEntryInfo[]> {
+    await this.ensureWorkspaceWorkbooksSynced();
+    const env = await this.supervisor.listWorkbooks();
+    if (env.status === "ok" && Array.isArray(env.data?.workbooks)) {
+      this.ledger.syncWorkbooks(env.data.workbooks);
+      return env.data.workbooks;
+    }
+    return this.ledger.listWorkbooks();
+  }
+
+  async promoteWorkbook(params: PromoteWorkbookParams): Promise<ToolEnvelope<PromoteWorkbookData>> {
+    await this.ensureWorkspaceWorkbooksSynced();
+    const env = await this.supervisor.promoteWorkbook(params);
+    if (env.status === "ok" && Array.isArray(env.data?.workbooks)) {
+      this.ledger.syncWorkbooks(env.data.workbooks);
+      this.persistLedger();
+    }
+    return env;
   }
 
   async close(): Promise<void> {
@@ -650,6 +728,7 @@ export class SheetLensRuntime {
     this.persistRollout("user_message", { text: userPrompt });
 
     await this.supervisor.ensureStarted();
+    await this.ensureWorkspaceWorkbooksSynced();
     await this.agent.prompt(userPrompt);
 
     let totalTurnCount = this.turnCount;
@@ -701,6 +780,7 @@ export class SheetLensRuntime {
     this.persistRollout("user_message", { text: prompt });
 
     await this.supervisor.ensureStarted();
+    await this.ensureWorkspaceWorkbooksSynced();
     await this.agent.prompt(prompt);
 
     let totalTurnCount = this.turnCount;

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import csv
+import os
 import re
+import tempfile
 import unicodedata
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from .contracts import (
@@ -41,7 +45,7 @@ from .gates import (
 )
 from .reader import SheetData, WorkbookData
 from .session import SessionContext
-from .session_db import CanonicalTableRecord
+from .session_db import CanonicalTableRecord, quote_ident
 from .traps import ColumnSample, compute_tukey_summary, scan_table_traps
 
 _HEADER_SEP_RE = re.compile(r"[\s\(\)（）\[\]【】/\\,:;：；]+")
@@ -148,6 +152,8 @@ def _resolve_target_region(
         header_rows = sorted(set(params.header_rows))
     elif reg is not None and not params.data_range:
         header_rows = list(reg.header_rows)
+    elif sheet.fast_path is not None:
+        header_rows = [r1]
     else:
         grid = _GridIndex.build(sheet)
         header_rows = detect_header_rows(grid, r1, c1, r2, c2)
@@ -155,6 +161,8 @@ def _resolve_target_region(
     if params.summary_row_strategy == "auto":
         if reg is not None and not params.data_range and params.header_rows is None:
             auto_summaries = list(reg.summary_rows)
+        elif sheet.fast_path is not None:
+            auto_summaries = [s for s in (reg.summary_rows if reg else []) if r1 <= s.row <= r2 and s.row not in header_rows]
         else:
             auto_summaries = detect_summary_rows(sheet, r1, c1, r2, c2, header_rows)
     else:
@@ -594,7 +602,8 @@ def _compress_row_ranges(rows: list[int]) -> list[list[int]]:
 
 
 def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) -> ToolEnvelope:
-    wb = ctx.workbook()
+    wb_id = ctx.resolve_workbook_id(params.workbook_id)
+    wb = ctx.workbook(wb_id)
     sheet, r1, c1, r2, c2, header_rows, auto_summaries, context_texts = _resolve_target_region(wb, params)
     table_id = params.table_name
     source_range = range_ref(r1, c1, r2, c2)
@@ -645,6 +654,7 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
         return envelope(
             "hard_blocked",
             {
+                "workbook_id": wb_id,
                 "table_id": table_id,
                 "table_name": params.table_name,
                 "sheet": sheet.name,
@@ -658,6 +668,22 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
             gates_and_traps=items,
             ledger_ref=LedgerRef(table_id=table_id),
             next_actions=hard_actions,
+        )
+
+    # Fast-path flat sheet streaming normalization (avoids materializing millions of CellRecords).
+    if sheet.fast_path is not None:
+        return _normalize_fast_path_region(
+            wb_id=wb_id,
+            sheet=sheet,
+            r1=r1,
+            c1=c1,
+            r2=r2,
+            c2=c2,
+            header_rows=header_rows,
+            auto_summaries=auto_summaries,
+            context_texts=context_texts,
+            params=params,
+            ctx=ctx,
         )
 
     # 2. Extract rows & columns (standard or transposed, plus optional unpivot).
@@ -877,13 +903,17 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
     # 6. Persist to session DuckDB: materialize physical table ONLY when query_ready.
     db = ctx.db
     if query_ready:
-        phys_cols = list(duckdb_columns) + [("__src_sheet", "VARCHAR"), ("__src_row", "INTEGER")]
+        phys_cols = list(duckdb_columns) + [
+            ("__src_workbook", "VARCHAR"),
+            ("__src_sheet", "VARCHAR"),
+            ("__src_row", "INTEGER"),
+        ]
         if src_cols is not None:
             phys_cols.append(("__src_col", "VARCHAR"))
         rows_to_insert: list[list[Any]] = []
         for i in range(row_count):
             row_vals = [coerced_cols[c_i][i] for c_i in range(len(cols))]
-            row_vals.extend([sheet.name, src_rows[i]])
+            row_vals.extend([wb_id, sheet.name, src_rows[i]])
             if src_cols is not None:
                 row_vals.append(src_cols[i])
             rows_to_insert.append(row_vals)
@@ -901,6 +931,7 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
             row_count=row_count,
             columns=[p.model_dump(mode="json") for p in profiles],
             source_coordinates={
+                "__src_workbook": wb_id,
                 "__src_sheet": sheet.name,
                 "row_ranges": _compress_row_ranges(src_rows),
                 "column_map": {p.name: p.source_column for p in profiles if p.source_column},
@@ -911,10 +942,12 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
             gate_verdicts=[v.model_dump(mode="json") for v in all_verdicts],
             table_traps=[t.model_dump(mode="json") for t in table_traps],
             gate_overrides=[o.model_dump(mode="json") for o in applied_overrides],
+            workbook_id=wb_id,
         )
     )
 
     data = NormalizeRegionData(
+        workbook_id=wb_id,
         table_id=table_id,
         table_name=params.table_name,
         version=version,
@@ -972,6 +1005,358 @@ def normalize_region_impl(params: NormalizeRegionParams, ctx: SessionContext) ->
             gates_and_traps=all_items,
             ledger_ref=LedgerRef(table_id=table_id),
             next_actions=block_actions,
+        )
+
+    return envelope(
+        "ok",
+        data,
+        gates_and_traps=all_items,
+        ledger_ref=LedgerRef(table_id=table_id),
+    )
+
+
+def _coerce_fast_path_scalar(val: Any, inferred_type: str, target_unit: str | None) -> Any:
+    if target_unit is not None and val not in (None, ""):
+        val = convert_unit_value(val, target_unit)[0]
+    if val is None or val == "":
+        return None
+    if inferred_type == "integer":
+        if isinstance(val, bool):
+            return None
+        if isinstance(val, int):
+            return val
+        if isinstance(val, float) and val.is_integer():
+            return int(val)
+        try:
+            f = float(str(val).replace(",", "").strip())
+            return int(f) if f.is_integer() else None
+        except ValueError:
+            return None
+    if inferred_type == "float":
+        if isinstance(val, bool):
+            return None
+        if isinstance(val, (int, float)):
+            return float(val)
+        try:
+            return float(str(val).replace(",", "").strip())
+        except ValueError:
+            return None
+    if inferred_type == "boolean":
+        if isinstance(val, bool):
+            return val
+        s = str(val).strip().lower()
+        if s == "true":
+            return True
+        if s == "false":
+            return False
+        return None
+    if inferred_type in ("date", "datetime"):
+        from .gates import parse_date_value
+
+        parsed = parse_date_value(val)
+        if parsed is None:
+            return None
+        if inferred_type == "date":
+            return parsed.date().isoformat() if hasattr(parsed, "date") and hasattr(parsed, "hour") else parsed.isoformat()
+        return parsed.isoformat()
+    # id_code / string / empty
+    if isinstance(val, float) and val.is_integer():
+        return str(int(val))
+    return str(val)
+
+
+def _normalize_fast_path_region(
+    *,
+    wb_id: str,
+    sheet: SheetData,
+    r1: int,
+    c1: int,
+    r2: int,
+    c2: int,
+    header_rows: list[int],
+    auto_summaries: list[SummaryRowRef],
+    context_texts: list[str],
+    params: NormalizeRegionParams,
+    ctx: SessionContext,
+) -> ToolEnvelope:
+    fp = sheet.fast_path
+    assert fp is not None
+    table_id = params.table_name
+    source_range = range_ref(r1, c1, r2, c2)
+    num_cols = c2 - c1 + 1
+    header_set = set(header_rows)
+    data_start = max(max(header_rows) + 1, r1) if header_rows else r1
+
+    # 1. Read header rows via DuckDB.
+    header_grid: dict[tuple[int, int], Any] = {}
+    if header_rows:
+        hdr_pages, _ = fp.fetch_page(min(header_rows), max(header_rows), min_col=c1, max_col=c2)
+        for hr_num, recs in hdr_pages:
+            for rec in recs:
+                header_grid[(hr_num, rec.col)] = rec.value
+
+    raw_names: list[str] = []
+    raw_header_texts: list[str] = []
+    col_header_cells: list[list[str]] = []
+    all_header_cells: list[str] = []
+    for c in range(c1, c2 + 1):
+        parts: list[str] = []
+        cells_for_col: list[str] = []
+        for hr in header_rows:
+            tok = _clean_header_token(header_grid.get((hr, c)))
+            if tok:
+                if not parts or parts[-1] != tok:
+                    parts.append(tok)
+                ref = coord(hr, c)
+                cells_for_col.append(ref)
+                all_header_cells.append(ref)
+        raw_header_texts.append(" / ".join(parts))
+        raw_names.append(_normalize_col_name(parts))
+        col_header_cells.append(cells_for_col)
+
+    final_names, unnamed_cols, duplicate_cols = _deduplicate_column_names(raw_names)
+
+    # 2. Exclusions (explicit, hidden, summary).
+    explicit_exclude = sorted(r for r in set(params.exclude_rows or []) if data_start <= r <= r2 and r not in header_set)
+    hidden_in_region = sorted(r for r in sheet.hidden_rows if data_start <= r <= r2 and r not in header_set)
+    excluded_hidden_rows = [] if params.include_hidden_rows else list(hidden_in_region)
+    excluded_summary_rows = [
+        s for s in auto_summaries if data_start <= s.row <= r2 and s.row not in header_set and s.row not in explicit_exclude
+    ]
+    exclude_set = set(explicit_exclude) | set(excluded_hidden_rows) | {s.row for s in excluded_summary_rows} | header_set
+
+    # 3. Sample up to 2,000 rows from DuckDB for type inference, unit scale, Tukey summary & traps.
+    sample_pages, _ = fp.fetch_page(
+        data_start, r2, min_col=c1, max_col=c2, limit=2000, exclude_rows=exclude_set
+    )
+    sample_src_rows: list[int] = []
+    sample_cols_raw: list[list[Any]] = [[] for _ in range(num_cols)]
+    for rnum, recs in sample_pages:
+        by_col = {rec.col: rec.value for rec in recs}
+        if not any(by_col.get(c) not in (None, "") for c in range(c1, c2 + 1)):
+            continue
+        sample_src_rows.append(rnum)
+        for idx, c in enumerate(range(c1, c2 + 1)):
+            sample_cols_raw[idx].append(by_col.get(c))
+
+    unit_map = params.unit_map or {}
+    profiles: list[ColumnProfile] = []
+    duckdb_columns: list[tuple[str, str]] = []
+    col_inferred_types: list[str] = []
+    col_target_units: list[str | None] = []
+    coerced_samples: list[list[Any]] = []
+
+    for idx in range(num_cols):
+        src_col = c1 + idx
+        src_letter = col_letter(src_col)
+        col_name = final_names[idx]
+        raw_vals = sample_cols_raw[idx]
+        target_unit = unit_map.get(col_name) or unit_map.get(src_letter)
+        col_target_units.append(target_unit)
+        if target_unit is not None:
+            converted = [convert_unit_value(v, target_unit)[0] for v in raw_vals]
+            declared_unit = target_unit
+        else:
+            converted = raw_vals
+            declared_unit = _extract_declared_unit(raw_header_texts[idx])
+        inferred, sql_type, coerced = infer_and_coerce_column(col_name, converted)
+        col_inferred_types.append(inferred)
+        coerced_samples.append(coerced)
+        tukey = compute_tukey_summary(coerced) if inferred in ("integer", "float") else None
+        profiles.append(
+            ColumnProfile(
+                name=col_name,
+                source_column=src_letter,
+                header_cells=col_header_cells[idx],
+                inferred_type=inferred,
+                declared_unit=declared_unit,
+                is_summary_column=False,
+                null_count=sum(1 for v in coerced if v is None),
+                numeric_summary=tukey,
+            )
+        )
+        duckdb_columns.append((col_name, sql_type))
+
+    # Approximate row count prior to materialization (exact count computed when writing physical table).
+    est_row_count = max(0, (r2 - data_start + 1) - sum(1 for r in exclude_set if data_start <= r <= r2))
+
+    # 4. Gates G1-G5 + Table Traps.
+    g1_items, g1_verdicts = evaluate_gate_1(
+        sheet,
+        table_id,
+        unnamed_cols=unnamed_cols,
+        duplicate_cols=duplicate_cols,
+        row_count=est_row_count,
+        header_cells=all_header_cells,
+    )
+    verification_basis: VerificationBasis = "no_source_checksum"
+    g2_verdicts = [
+        GateVerdict(
+            gate_id="G2_SUMMARY_RECONCILIATION",
+            verdict="PASS",
+            message="Fast-path flat table (no_source_checksum)" if not excluded_summary_rows else f"Excluded {len(excluded_summary_rows)} trailing summary row(s)",
+        )
+    ]
+    g3_items, g3_verdicts = evaluate_gate_3(
+        sheet,
+        table_id,
+        c1=c1,
+        c2=c2,
+        hidden_rows_in_region=hidden_in_region,
+        excluded_hidden_rows=excluded_hidden_rows,
+        include_hidden_rows=params.include_hidden_rows,
+    )
+    g4_pass = GateVerdict(
+        gate_id="G4_FORMULA_FIDELITY",
+        verdict="PASS",
+        message="Fast-path verified: zero formula error tokens and zero uncached formulas in region",
+    )
+    banner_unit = extract_banner_unit(context_texts)
+    g5_items, g5_verdicts = evaluate_gate_5(
+        sheet,
+        table_id,
+        source_cols=[c1 + i for i in range(num_cols)],
+        raw_columns_values=sample_cols_raw,
+        coerced_profiles=profiles,
+        unit_map=params.unit_map,
+        banner_unit=banner_unit,
+        src_rows=sample_src_rows,
+    )
+    col_samples = [
+        ColumnSample(profile=profiles[i], values=coerced_samples[i], raw_header=raw_header_texts[i])
+        for i in range(num_cols)
+    ]
+    table_traps = scan_table_traps(table_id, col_samples, context_texts=context_texts)
+
+    all_gate_items = [*g1_items, *g3_items, *g5_items]
+    all_verdicts = [*g1_verdicts, *g2_verdicts, *g3_verdicts, g4_pass, *g5_verdicts]
+    all_gate_items, all_verdicts, applied_overrides, remaining_blocks = apply_gate_overrides(
+        table_id, all_gate_items, all_verdicts, params.override_gates
+    )
+    all_items = [*all_gate_items, *table_traps]
+
+    blocked = bool(remaining_blocks)
+    status_label = "soft_blocked" if blocked else ("overridden" if applied_overrides else "query_ready")
+    query_ready = not blocked
+
+    # 5. Materialize physical DuckDB table in 5,000-row batches (strict O(batch) memory).
+    db = ctx.db
+    actual_row_count = est_row_count
+    row_ranges: list[list[int]] = []
+    if query_ready:
+        phys_cols = list(duckdb_columns) + [
+            ("__src_workbook", "VARCHAR"),
+            ("__src_sheet", "VARCHAR"),
+            ("__src_row", "INTEGER"),
+        ]
+        cols_ddl = ", ".join(f"{quote_ident(n)} {t}" for n, t in phys_cols)
+        cols_csv_spec = ", ".join(f"'{n.replace(chr(39), chr(39)*2)}': '{t}'" for n, t in phys_cols)
+        db.execute(f"CREATE OR REPLACE TABLE {quote_ident(table_id)} ({cols_ddl})")
+
+        actual_row_count = 0
+        range_start: int | None = None
+        range_prev: int | None = None
+
+        for batch in fp.iter_batches(data_start, r2, min_col=c1, max_col=c2, exclude_rows=exclude_set):
+            out_rows: list[list[Any]] = []
+            for rnum, raw_vals in batch:
+                if not any(v is not None and v != "" for v in raw_vals):
+                    continue
+                coerced_row = [
+                    _coerce_fast_path_scalar(raw_vals[i], col_inferred_types[i], col_target_units[i])
+                    for i in range(num_cols)
+                ]
+                out_rows.append([*coerced_row, wb_id, sheet.name, rnum])
+                actual_row_count += 1
+                if range_start is None:
+                    range_start = rnum
+                    range_prev = rnum
+                elif range_prev is not None and rnum == range_prev + 1:
+                    range_prev = rnum
+                else:
+                    assert range_prev is not None
+                    row_ranges.append([range_start, range_prev])
+                    range_start = rnum
+                    range_prev = rnum
+
+            if out_rows:
+                fd, tmp_name = tempfile.mkstemp(prefix="sl_norm_batch_", suffix=".csv")
+                os.close(fd)
+                tmp_path = Path(tmp_name)
+                try:
+                    with tmp_path.open("w", encoding="utf-8", newline="") as fh:
+                        writer = csv.writer(fh)
+                        for r in out_rows:
+                            writer.writerow(["" if v is None else v for v in r])
+                    db.execute(
+                        f"INSERT INTO {quote_ident(table_id)} "
+                        f"SELECT * FROM read_csv(?, header=false, columns={{{cols_csv_spec}}}, nullstr='', strict_mode=false)",
+                        [str(tmp_path)],
+                    )
+                finally:
+                    if tmp_path.exists():
+                        tmp_path.unlink()
+
+        if range_start is not None and range_prev is not None:
+            row_ranges.append([range_start, range_prev])
+    else:
+        if data_start <= r2:
+            row_ranges = [[data_start, r2]]
+
+    version = db.register_canonical_table(
+        CanonicalTableRecord(
+            table_id=table_id,
+            table_name=params.table_name,
+            sheet=sheet.name,
+            source_range=source_range,
+            region_id=params.region_id,
+            status=status_label,
+            verification_basis=verification_basis,
+            row_count=actual_row_count,
+            columns=[p.model_dump(mode="json") for p in profiles],
+            source_coordinates={
+                "__src_workbook": wb_id,
+                "__src_sheet": sheet.name,
+                "row_ranges": row_ranges,
+                "column_map": {p.name: p.source_column for p in profiles if p.source_column},
+            },
+            excluded_summary_rows=[s.model_dump(mode="json") for s in excluded_summary_rows],
+            excluded_hidden_rows=excluded_hidden_rows,
+            excluded_rows=explicit_exclude,
+            gate_verdicts=[v.model_dump(mode="json") for v in all_verdicts],
+            table_traps=[t.model_dump(mode="json") for t in table_traps],
+            gate_overrides=[o.model_dump(mode="json") for o in applied_overrides],
+            workbook_id=wb_id,
+        )
+    )
+
+    data = NormalizeRegionData(
+        workbook_id=wb_id,
+        table_id=table_id,
+        table_name=params.table_name,
+        version=version,
+        sheet=sheet.name,
+        source_range=source_range,
+        query_ready=query_ready,
+        row_count=actual_row_count,
+        columns=profiles,
+        excluded_summary_rows=excluded_summary_rows,
+        excluded_hidden_rows=excluded_hidden_rows,
+        excluded_rows=explicit_exclude,
+        verification_basis=verification_basis,
+        reconciliation_checks=[],
+        gate_verdicts=all_verdicts,
+        table_traps=table_traps,
+        gate_overrides=applied_overrides,
+    )
+
+    if blocked:
+        return envelope(
+            "soft_blocked",
+            data,
+            error_code=remaining_blocks[0].id or GATE_STRUCTURE,
+            gates_and_traps=all_items,
+            ledger_ref=LedgerRef(table_id=table_id),
         )
 
     return envelope(

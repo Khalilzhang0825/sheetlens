@@ -23,7 +23,7 @@ from ..registry import tool
 from ..session import SessionContext
 from ..session_db import CanonicalTableRecord, quote_ident
 
-_INTERNAL_SRC_COLS = frozenset({"__src_sheet", "__src_row", "__src_col"})
+_INTERNAL_SRC_COLS = frozenset({"__src_workbook", "__src_sheet", "__src_row", "__src_col"})
 
 
 @tool("query_canonical")
@@ -85,7 +85,7 @@ def query_canonical(params: QueryCanonicalParams, ctx: SessionContext, runtime: 
         timeout_s=QUERY_TIMEOUT_SECONDS,
     )
 
-    provenance = compute_provenance(db, parsed, resolved_tables)
+    provenance = compute_provenance(db, parsed, resolved_tables, multi_workbook=ctx.has_multiple_workbooks())
     all_rows_raw = db.fetch_cached_rows(cached.query_id)
     traps = scan_query_traps(parsed, cached.columns, all_rows_raw, resolved_tables)
 
