@@ -1,0 +1,1187 @@
+{
+  "track": "hitab",
+  "source": "microsoft/HiTab@main (ACL 2022, data/test_samples_qualitycheck.jsonl)",
+  "task_count": 30,
+  "tasks": [
+    {
+      "task_id": "hitab-statcan-1140-643485",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1140.xlsx",
+      "prompt": "what is the percentage of new mothers took parental leave, according to the roe-based definition in 2012?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 43.4,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              6,
+              6
+            ],
+            [
+              7,
+              7
+            ]
+          ],
+          "cells": [
+            "I6",
+            "I7"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1140, agg=sum, formula=['=I6+I7'])"
+    },
+    {
+      "task_id": "hitab-statcan-1004-1e212a",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1004.xlsx",
+      "prompt": "what is the difference between black women with university degree only who originated from haitian and that of men?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 18.8,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              11,
+              11
+            ]
+          ],
+          "cells": [
+            "C11",
+            "E11"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1004, agg=diff, formula=['=C11-E11'])"
+    },
+    {
+      "task_id": "hitab-statcan-1057-0c87c1",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1057.xlsx",
+      "prompt": "how many times of gay or lesbian canadians were more likely as heterosexual canadians to report having used other non-prescribed drugs such as magic mushrooms, cocaine or heroin in the past year?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 2.538462,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              8,
+              8
+            ]
+          ],
+          "cells": [
+            "B8",
+            "E8"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1057, agg=div, formula=['=E8/B8'])"
+    },
+    {
+      "task_id": "hitab-statcan-1021-5b2492",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Compare",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1021.xlsx",
+      "prompt": "which lpa has the largest beta coefficients?",
+      "language": "en",
+      "expected_answer": {
+        "type": "string",
+        "value": "weekend",
+        "tolerance_abs": null,
+        "tolerance_rel": null,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              12,
+              12
+            ]
+          ],
+          "cells": [
+            "A12"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1021, agg=argmax, formula=['=A12'])"
+    },
+    {
+      "task_id": "hitab-statcan-1123-d2e751",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Compare",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1123.xlsx",
+      "prompt": "which age group has the lowest surgical rate?",
+      "language": "en",
+      "expected_answer": {
+        "type": "string",
+        "value": "70 years and older",
+        "tolerance_abs": null,
+        "tolerance_rel": null,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              3,
+              3
+            ]
+          ],
+          "cells": [
+            "H3"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1123, agg=argmin, formula=['=H3'])"
+    },
+    {
+      "task_id": "hitab-statcan-1510-24078f",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Compare",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1510.xlsx",
+      "prompt": "which sex of people were more likely to state that they did not report to the police because there was a lack of evidence?",
+      "language": "en",
+      "expected_answer": {
+        "type": "string",
+        "value": "women",
+        "tolerance_abs": null,
+        "tolerance_rel": null,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              3,
+              3
+            ]
+          ],
+          "cells": [
+            "B3"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1510, agg=pair-argmax, formula=['=B3'])"
+    },
+    {
+      "task_id": "hitab-statcan-1339-da973c",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Compare",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1339.xlsx",
+      "prompt": "which cma had the largest rate increases?",
+      "language": "en",
+      "expected_answer": {
+        "type": "string",
+        "value": "greater sudbury",
+        "tolerance_abs": null,
+        "tolerance_rel": null,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              28,
+              28
+            ]
+          ],
+          "cells": [
+            "A28"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1339, agg=max, formula=['=A28'])"
+    },
+    {
+      "task_id": "hitab-statcan-1180-79fb11",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1180.xlsx",
+      "prompt": "what was the percentage of youth admitted to custody aged 16 and 17 years old in 2017/2018?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 60,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              10,
+              10
+            ],
+            [
+              11,
+              11
+            ]
+          ],
+          "cells": [
+            "C10",
+            "C11"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1180, agg=sum, formula=['=C10+C11'])"
+    },
+    {
+      "task_id": "hitab-statcan-1663-8b506e",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1663.xlsx",
+      "prompt": "in 2017, there were 266 firearm-related homicides reported in canada, what was the difference in 2016?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 43,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              19,
+              19
+            ]
+          ],
+          "cells": [
+            "B19",
+            "F19"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1663, agg=diff, formula=['=B19-F19'])"
+    },
+    {
+      "task_id": "hitab-statcan-1355-c489ba",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1355.xlsx",
+      "prompt": "in 2017, what was the ratio of the Northern Saskatchewan violent crime rate to the Territories overall rate, based on “total victims” (per 100,000)?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 2.177774,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              14,
+              14
+            ],
+            [
+              17,
+              17
+            ]
+          ],
+          "cells": [
+            "J14",
+            "J17"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1355, agg=div, formula=['=J14/J17'])"
+    },
+    {
+      "task_id": "hitab-statcan-1077-a881a2",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Compare",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1077.xlsx",
+      "prompt": "which enterprise size class has the highest relative increase in enterprise number?",
+      "language": "en",
+      "expected_answer": {
+        "type": "string",
+        "value": "between 50 and 99",
+        "tolerance_abs": null,
+        "tolerance_rel": null,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              9,
+              9
+            ]
+          ],
+          "cells": [
+            "A9"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1077, agg=argmax, formula=['=A9'])"
+    },
+    {
+      "task_id": "hitab-statcan-1289-86f400",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Compare",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1289.xlsx",
+      "prompt": "which age group is the lowest rate of volunteering recorded among in 2013?",
+      "language": "en",
+      "expected_answer": {
+        "type": "string",
+        "value": "75 years and older",
+        "tolerance_abs": null,
+        "tolerance_rel": null,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              18,
+              18
+            ]
+          ],
+          "cells": [
+            "A18"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1289, agg=argmin, formula=['=A18'])"
+    },
+    {
+      "task_id": "hitab-statcan-1569-19eb85",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Compare",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1569.xlsx",
+      "prompt": "among those aged 55 or older, who were more likely to have disabilities,aboriginal men or non-aboriginal men?",
+      "language": "en",
+      "expected_answer": {
+        "type": "string",
+        "value": "aboriginal",
+        "tolerance_abs": null,
+        "tolerance_rel": null,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              4,
+              4
+            ]
+          ],
+          "cells": [
+            "E4"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1569, agg=pair-argmax, formula=['=E4'])"
+    },
+    {
+      "task_id": "hitab-statcan-202-bb28b9",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Compare",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_202.xlsx",
+      "prompt": "which group had the highest profits per resident for both employers and non-employers in the same province/territory?",
+      "language": "en",
+      "expected_answer": {
+        "type": "string",
+        "value": "non-indigenous comparison group",
+        "tolerance_abs": null,
+        "tolerance_rel": null,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              3,
+              3
+            ]
+          ],
+          "cells": [
+            "F3"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=202, agg=max, formula=['=F3'])"
+    },
+    {
+      "task_id": "hitab-statcan-1283-4f89c8",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1283.xlsx",
+      "prompt": "what is the percentage of these products and services comprising of the cpi basket?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 4.71,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              5,
+              5
+            ],
+            [
+              6,
+              6
+            ],
+            [
+              8,
+              8
+            ],
+            [
+              10,
+              10
+            ],
+            [
+              12,
+              12
+            ],
+            [
+              13,
+              13
+            ],
+            [
+              14,
+              14
+            ],
+            [
+              15,
+              15
+            ],
+            [
+              17,
+              17
+            ],
+            [
+              18,
+              18
+            ],
+            [
+              19,
+              19
+            ]
+          ],
+          "cells": [
+            "B10",
+            "B12",
+            "B13",
+            "B14",
+            "B15",
+            "B17",
+            "B18",
+            "B19",
+            "B5",
+            "B6",
+            "B8"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1283, agg=sum, formula=['=B5+B6+B8+B10+B12+B13+B14+B15+B17+B18+B19'])"
+    },
+    {
+      "task_id": "hitab-statcan-1668-12c99a",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1668.xlsx",
+      "prompt": "how many victims in 2017 were more than in 2016, were killed by someone with whom they had a criminal relationship?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 19,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              24,
+              24
+            ]
+          ],
+          "cells": [
+            "B24",
+            "E24"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1668, agg=diff, formula=['=B24-E24'])"
+    },
+    {
+      "task_id": "hitab-statcan-1534-232d05",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Calculate",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1534.xlsx",
+      "prompt": "what was the proportion of female ecpas were live-in caregivers?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 0.268741,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              7,
+              7
+            ]
+          ],
+          "cells": [
+            "G7",
+            "J7"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1534, agg=div, formula=['=J7/G7'])"
+    },
+    {
+      "task_id": "hitab-statcan-1113-0a2a15",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Compare",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1113.xlsx",
+      "prompt": "which age group of women has the highest surgical rates?",
+      "language": "en",
+      "expected_answer": {
+        "type": "string",
+        "value": "50 to 69 years",
+        "tolerance_abs": null,
+        "tolerance_rel": null,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              3,
+              3
+            ]
+          ],
+          "cells": [
+            "E3"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1113, agg=argmax, formula=['=E3'])"
+    },
+    {
+      "task_id": "hitab-statcan-1820-41d0fc",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Compare",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1820.xlsx",
+      "prompt": "among seniors who did report time spent on unpaid household work,who spent the least time in this activity?",
+      "language": "en",
+      "expected_answer": {
+        "type": "string",
+        "value": "fair or poor",
+        "tolerance_abs": null,
+        "tolerance_rel": null,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              4,
+              4
+            ]
+          ],
+          "cells": [
+            "G4"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1820, agg=argmin, formula=['=G4'])"
+    },
+    {
+      "task_id": "hitab-statcan-1631-20633d",
+      "track": "hitab",
+      "bucket": "Messy",
+      "category": "Compare",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1631.xlsx",
+      "prompt": "which is less likely to report a daughter as their primary caregiver for seniors,women or men.",
+      "language": "en",
+      "expected_answer": {
+        "type": "string",
+        "value": "men",
+        "tolerance_abs": null,
+        "tolerance_rel": null,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              4,
+              4
+            ]
+          ],
+          "cells": [
+            "C4"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1631, agg=pair-argmax, formula=['=C4'])"
+    },
+    {
+      "task_id": "hitab-statcan-100-8c07dd",
+      "track": "hitab",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_100.xlsx",
+      "prompt": "in northern ontario, what proportion of workers who have worked in the restaurant and food services sector was other agri-food workers?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 58.1,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              9,
+              9
+            ]
+          ],
+          "cells": [
+            "E9"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=100, agg=none, formula=['=E9'])"
+    },
+    {
+      "task_id": "hitab-statcan-104-7a1a08",
+      "track": "hitab",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_104.xlsx",
+      "prompt": "in agricultural region 8b Saskatchewan, what was the percent of employees among other workers in 2011?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 32.3,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              7,
+              7
+            ]
+          ],
+          "cells": [
+            "I7"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=104, agg=none, formula=['=I7'])"
+    },
+    {
+      "task_id": "hitab-statcan-1048-8c3038",
+      "track": "hitab",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1048.xlsx",
+      "prompt": "how many percent of businesses of the primarily self-employed economic class pas were in retail trade?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 6.6,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              11,
+              11
+            ]
+          ],
+          "cells": [
+            "C11"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1048, agg=none, formula=['=C11'])"
+    },
+    {
+      "task_id": "hitab-nsf-106_55_fs17-ib-19314-tab001-081475",
+      "track": "hitab",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_106_55_fs17-ib-19314-tab001.xlsx",
+      "prompt": "how many million dollars did funding for research and development to universities and colleges increase in 2017?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 29796,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              13,
+              13
+            ]
+          ],
+          "cells": [
+            "C13"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (nsf, table=106_55_fs17-ib-19314-tab001, agg=none, formula=['=C13'])"
+    },
+    {
+      "task_id": "hitab-statcan-1112-71b207",
+      "track": "hitab",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1112.xlsx",
+      "prompt": "what is the percentage of female breast cancer tumours received a surgical intervention?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 88.2,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              5,
+              5
+            ]
+          ],
+          "cells": [
+            "D5"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1112, agg=none, formula=['=D5'])"
+    },
+    {
+      "task_id": "hitab-statcan-1114-946625",
+      "track": "hitab",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1114.xlsx",
+      "prompt": "what is the percentage of colorectal cancer tumours received a surgical intervention?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 83,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              5,
+              5
+            ]
+          ],
+          "cells": [
+            "D5"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1114, agg=none, formula=['=D5'])"
+    },
+    {
+      "task_id": "hitab-statcan-112-359963",
+      "track": "hitab",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_112.xlsx",
+      "prompt": "in 2011, what was the area of natural land for pasture in Alberta, measured in hectares?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 6435825,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              11,
+              11
+            ]
+          ],
+          "cells": [
+            "E11"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=112, agg=none, formula=['=E11'])"
+    },
+    {
+      "task_id": "hitab-statcan-115-9e723e",
+      "track": "hitab",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_115.xlsx",
+      "prompt": "what was the percentage of all farms reported woodlands and wetlands in 2011?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 49.9,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              6,
+              6
+            ]
+          ],
+          "cells": [
+            "D6"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=115, agg=none, formula=['=D6'])"
+    },
+    {
+      "task_id": "hitab-statcan-1153-2fbed7",
+      "track": "hitab",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1153.xlsx",
+      "prompt": "what is the proportion of people who reported having seen their friends a few times or more a week in 2013?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 44,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              6,
+              6
+            ]
+          ],
+          "cells": [
+            "D6"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1153, agg=none, formula=['=D6'])"
+    },
+    {
+      "task_id": "hitab-statcan-1191-a28720",
+      "track": "hitab",
+      "bucket": "Clean",
+      "category": "Lookup",
+      "workbook_rel_path": "eval/hitab/.cache/workbooks/hitab_1191.xlsx",
+      "prompt": "what was the annual real growth over the 1981 to 2013 period was in alberta?",
+      "language": "en",
+      "expected_answer": {
+        "type": "number",
+        "value": 3.13,
+        "tolerance_abs": 0.05,
+        "tolerance_rel": 0.01,
+        "unit": null
+      },
+      "expected_provenance": [
+        {
+          "sheet": "Table",
+          "row_ranges": [
+            [
+              13,
+              13
+            ]
+          ],
+          "cells": [
+            "B13"
+          ],
+          "excluded_summary_rows": []
+        }
+      ],
+      "expected_hazards": [
+        "MULTI_LEVEL_HEADER"
+      ],
+      "is_ambiguity_task": false,
+      "expected_ambiguity_type": null,
+      "rubric_notes": "HiTab ACL 2022 (statcan, table=1191, agg=none, formula=['=B13'])"
+    }
+  ]
+}

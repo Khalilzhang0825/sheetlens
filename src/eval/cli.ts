@@ -41,7 +41,7 @@ export function formatEvalCliHelp(): string {
     "  npm run eval -- [options]",
     "",
     "Options:",
-    "      --track <track>       synthetic (default) | mimotable | both",
+    "      --track <track>       synthetic (default) | mimotable | hitab | both | all",
     "      --arms <list>         Comma-separated: arm_a,arm_b,arm_c,arm_c_critic",
     "  -o, --out, --output-dir   Output directory for run_log.json, comparison.md, FAILURE_ANALYSIS.md",
     "      --dry-run             Validate manifests, read-only copies & parity without LLM calls",
@@ -93,7 +93,7 @@ export function parseEvalCliArgs(argv: string[]): ParseEvalCliResult {
     if (arg === "--track") {
       const val = readNext(argv, i, arg);
       i += 1;
-      if (val !== "synthetic" && val !== "mimotable" && val !== "both") {
+      if (val !== "synthetic" && val !== "mimotable" && val !== "hitab" && val !== "both" && val !== "all") {
         throw new EvalCliUsageError(`Invalid --track '${val}'`);
       }
       track = val;

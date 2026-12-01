@@ -6,7 +6,7 @@ import type {
   Provenance,
 } from "../contracts.js";
 
-export type EvalTrack = "synthetic" | "mimotable";
+export type EvalTrack = "synthetic" | "mimotable" | "hitab";
 export type EvalBucket = "Clean" | "Messy" | "Open-Ended";
 export type ArmId = "arm_a" | "arm_b" | "arm_c" | "arm_c_critic";
 

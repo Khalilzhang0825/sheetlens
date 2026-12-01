@@ -71,14 +71,16 @@ export function formatComparisonMarkdown(report: EvalRunReport): string {
     "",
   ];
 
-  for (const trackKey of ["synthetic", "mimotable"] as const) {
+  for (const trackKey of ["synthetic", "mimotable", "hitab"] as const) {
     const trackReport = report.tracks[trackKey];
     if (!trackReport) continue;
 
     const title =
       trackKey === "synthetic"
         ? "Track 1: Synthetic Enterprise Dirty Suite"
-        : "Track 2: MiMoTable Curated Read-Only Subset";
+        : trackKey === "mimotable"
+          ? "Track 2: MiMoTable Curated Read-Only Subset"
+          : "Track 3: Microsoft HiTab Hierarchical Tables (ACL 2022)";
 
     lines.push(`## ${title} (n=${trackReport.task_count})`);
     lines.push("");
@@ -119,7 +121,7 @@ export function formatFailureAnalysisMarkdown(report: EvalRunReport): string {
     return lines.join("\n");
   }
 
-  for (const trackKey of ["synthetic", "mimotable"] as const) {
+  for (const trackKey of ["synthetic", "mimotable", "hitab"] as const) {
     const trackReport = report.tracks[trackKey];
     if (!trackReport) continue;
 

@@ -33,6 +33,7 @@ export interface EvalRunnerOptions {
   mimotableSmoke?: boolean;
   syntheticManifestPath?: string;
   mimotableManifestPath?: string;
+  hitabManifestPath?: string;
   limit?: number;
   maxTurns?: number;
   concurrency?: number;
@@ -52,6 +53,7 @@ export interface EvalRunnerOutput {
   validatedTasks: {
     synthetic: EvalTask[];
     mimotable: EvalTask[];
+    hitab: EvalTask[];
   };
 }
 
@@ -89,6 +91,7 @@ export async function runEvaluation(options: EvalRunnerOptions): Promise<EvalRun
     mimotableSmoke: options.mimotableSmoke,
     syntheticManifestPath: options.syntheticManifestPath,
     mimotableManifestPath: options.mimotableManifestPath,
+    hitabManifestPath: options.hitabManifestPath,
     limit: options.limit,
     repoRoot,
     pythonExecutable: options.pythonExecutable,
@@ -100,6 +103,9 @@ export async function runEvaluation(options: EvalRunnerOptions): Promise<EvalRun
   }
   if (loaded.mimotable.length > 0) {
     tracksToRun.push({ key: "mimotable", tasks: loaded.mimotable });
+  }
+  if (loaded.hitab.length > 0) {
+    tracksToRun.push({ key: "hitab", tasks: loaded.hitab });
   }
 
   if (tracksToRun.length === 0) {

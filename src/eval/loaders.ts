@@ -3,13 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import type { EvalTask, EvalTrack } from "./types.js";
 
-export type TrackSelection = EvalTrack | "both";
+export type TrackSelection = EvalTrack | "both" | "all";
 
 export interface LoadEvalTasksOptions {
   track: TrackSelection;
   mimotableSmoke?: boolean;
   syntheticManifestPath?: string;
   mimotableManifestPath?: string;
+  hitabManifestPath?: string;
   limit?: number;
   repoRoot?: string;
   pythonExecutable?: string;
@@ -39,6 +40,24 @@ export function loadSyntheticTasks(options: {
   };
   if (raw.track !== "synthetic" || !Array.isArray(raw.tasks)) {
     throw new Error(`Invalid synthetic manifest at ${manifestPath}`);
+  }
+  return raw.tasks;
+}
+
+export function loadHiTabTasks(options: {
+  manifestPath?: string;
+  repoRoot?: string;
+} = {}): EvalTask[] {
+  const repoRoot = resolveRepoRoot(options.repoRoot);
+  const manifestPath = options.manifestPath
+    ? path.resolve(options.manifestPath)
+    : path.join(repoRoot, "eval", "hitab", "manifest.json");
+  const raw = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+    track?: string;
+    tasks: EvalTask[];
+  };
+  if (raw.track !== "hitab" || !Array.isArray(raw.tasks)) {
+    throw new Error(`Invalid HiTab manifest at ${manifestPath}`);
   }
   return raw.tasks;
 }
@@ -77,6 +96,7 @@ export function loadMiMoTableTasks(options: {
 export function loadEvalTasks(options: LoadEvalTasksOptions): {
   synthetic: EvalTask[];
   mimotable: EvalTask[];
+  hitab: EvalTask[];
 } {
   const repoRoot = resolveRepoRoot(options.repoRoot);
   // When limiting a multi-workbook suite, sample round-robin across workbooks and
@@ -124,7 +144,7 @@ export function loadEvalTasks(options: LoadEvalTasksOptions): {
   };
 
   const synthetic =
-    options.track === "synthetic" || options.track === "both"
+    options.track === "synthetic" || options.track === "both" || options.track === "all"
       ? applyLimit(
           loadSyntheticTasks({
             manifestPath: options.syntheticManifestPath,
@@ -134,7 +154,7 @@ export function loadEvalTasks(options: LoadEvalTasksOptions): {
       : [];
 
   const mimotable =
-    options.track === "mimotable" || options.track === "both"
+    options.track === "mimotable" || options.track === "both" || options.track === "all"
       ? applyLimit(
           loadMiMoTableTasks({
             smoke: options.mimotableSmoke,
@@ -145,5 +165,15 @@ export function loadEvalTasks(options: LoadEvalTasksOptions): {
         )
       : [];
 
-  return { synthetic, mimotable };
+  const hitab =
+    options.track === "hitab" || options.track === "all"
+      ? applyLimit(
+          loadHiTabTasks({
+            manifestPath: options.hitabManifestPath,
+            repoRoot,
+          }),
+        )
+      : [];
+
+  return { synthetic, mimotable, hitab };
 }
