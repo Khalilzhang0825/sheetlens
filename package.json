@@ -8,6 +8,8 @@
     "cli": "tsx src/cli/index.ts",
     "eval": "tsx src/eval/cli.ts",
     "web": "tsx src/web/server.ts",
+    "web:dev": "npm --prefix web run dev",
+    "web:build": "npm --prefix web run build",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
     "test": "vitest run"
   },

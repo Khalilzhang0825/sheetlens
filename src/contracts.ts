@@ -46,6 +46,7 @@ export const TRAP_TOP1_CONCENTRATION = "TRAP_TOP1_CONCENTRATION" as const;
 export const TRAP_WHERE_GHOST_GROUP = "TRAP_WHERE_GHOST_GROUP" as const;
 
 export const NOTICE_CAP_CLAMPED = "NOTICE_CAP_CLAMPED" as const;
+export const GATE_POST_WRITE_XLSX = "G_POST_WRITE_XLSX" as const;
 
 export const PEEK_DEFAULT_ROWS = 25;
 export const PEEK_MAX_ROWS_CAP = 40;
@@ -83,6 +84,12 @@ export const ERROR_CODES = {
   QUERY_TIMEOUT: "QUERY_TIMEOUT",
   FORMULA_ERROR: "FORMULA_ERROR",
   UNCACHED_FORMULA: "UNCACHED_FORMULA",
+  SANDBOX_VIOLATION: "SANDBOX_VIOLATION",
+  SANDBOX_TIMEOUT: "SANDBOX_TIMEOUT",
+  SANDBOX_MEMORY_LIMIT: "SANDBOX_MEMORY_LIMIT",
+  SANDBOX_SCRIPT_ERROR: "SANDBOX_SCRIPT_ERROR",
+  POST_WRITE_GATE_FAILED: "POST_WRITE_GATE_FAILED",
+  WRITE_RETRY_CAP_EXCEEDED: "WRITE_RETRY_CAP_EXCEEDED",
   // Runtime-level guard codes
   EXPLORE_FIRST_REQUIRED: "EXPLORE_FIRST_REQUIRED",
   CLARIFICATION_PENDING_SIBLING_BLOCKED: "CLARIFICATION_PENDING_SIBLING_BLOCKED",
@@ -100,6 +107,7 @@ export const PRIMITIVE_TOOLS = [
   "normalize_region",
   "query_canonical",
   "export_deliverable",
+  "transform_workbook",
   "request_clarification",
 ] as const;
 
@@ -216,9 +224,23 @@ export type WorkbookSourceKind = Static<typeof WorkbookSourceKindSchema>;
 export const RecalcStatusSchema = oneOf([
   "recalculated_verified",
   "static_only_uncached",
+  "no_formulas",
   "not_applicable",
 ]);
 export type RecalcStatus = Static<typeof RecalcStatusSchema>;
+
+export const TransformRecalcStatusSchema = oneOf([
+  "recalculated_verified",
+  "static_only_uncached",
+  "no_formulas",
+]);
+export type TransformRecalcStatus = Static<typeof TransformRecalcStatusSchema>;
+
+export const WriteModeSchema = oneOf(["copy_augment", "clean_rebuild"]);
+export type WriteMode = Static<typeof WriteModeSchema>;
+
+export const PostWriteGateStatusSchema = oneOf(["PASS", "WARN", "FAIL"]);
+export type PostWriteGateStatus = Static<typeof PostWriteGateStatusSchema>;
 
 export const SheetStateSchema = oneOf(["visible", "hidden", "veryHidden"]);
 export type SheetState = Static<typeof SheetStateSchema>;
@@ -770,6 +792,101 @@ export const ExportDeliverableDataSchema = obj({
 export type ExportDeliverableData = Static<typeof ExportDeliverableDataSchema>;
 
 // ---------------------------------------------------------------------------
+// 6b. transform_workbook (isolated-subprocess guarded Excel writer)
+// ---------------------------------------------------------------------------
+
+export const TransformExpectedCheckSchema = obj({
+  name: str({ minLength: 1 }),
+  sheet: str({ minLength: 1 }),
+  cell: str({ minLength: 1, description: "A1 cell coordinate in the Derived Workbook" }),
+  expected_value: opt(nullable(union([num(), str()]))),
+  sql: opt(nullable(str({ description: "Optional read-only DuckDB SQL returning a single scalar checksum" }))),
+  tolerance: opt(num({ minimum: 0, default: 0.01 })),
+});
+export type TransformExpectedCheck = Static<typeof TransformExpectedCheckSchema>;
+
+export const TransformWorkbookParamsSchema = obj({
+  output_filename: str({ minLength: 1, description: "Target .xlsx filename under session deliverables/" }),
+  write_mode: opt(
+    oneOf(["copy_augment", "clean_rebuild"], {
+      default: "clean_rebuild",
+      description:
+        "'copy_augment' copies base_workbook_id when has_complex_objects is all false; 'clean_rebuild' builds a fresh workbook",
+    }),
+  ),
+  base_workbook_id: opt(
+    nullable(str({ description: "Optional source workbook_id to copy when write_mode='copy_augment'" })),
+  ),
+  python_script: str({
+    minLength: 1,
+    description: "Python transformation script executed inside an isolated short-lived child subprocess",
+  }),
+  source_workbook_ids: opt(
+    nullable(arr(str({ description: "Workbook IDs exposed read-only to the script" }))),
+  ),
+  source_table_ids: opt(
+    nullable(arr(str({ description: "Optional Canonical Table IDs exported to Parquet staging files" }))),
+  ),
+  expected_checks: opt(nullable(arr(TransformExpectedCheckSchema))),
+  description: str({ minLength: 1, description: "Concise business description of the Derived Workbook" }),
+});
+export type TransformWorkbookParams = Static<typeof TransformWorkbookParamsSchema>;
+
+export const PostWriteCheckItemSchema = obj({
+  check_id: str(),
+  status: PostWriteGateStatusSchema,
+  message: str(),
+  sheet: opt(nullable(str())),
+  cells: opt(arr(str())),
+  details: opt(map(unknown())),
+});
+export type PostWriteCheckItem = Static<typeof PostWriteCheckItemSchema>;
+
+export const PostWriteGateResultSchema = obj({
+  status: PostWriteGateStatusSchema,
+  checks: opt(arr(PostWriteCheckItemSchema)),
+  failures: opt(arr(PostWriteCheckItemSchema)),
+  warnings: opt(arr(PostWriteCheckItemSchema)),
+  formula_cells_count: opt(int()),
+  formula_errors_count: opt(int()),
+  recalc_engine: opt(oneOf(["libreoffice", "none"])),
+});
+export type PostWriteGateResult = Static<typeof PostWriteGateResultSchema>;
+
+export const WorkbookDiffStubSchema = obj({
+  status: opt(oneOf(["stub", "computed"])),
+  base_workbook_id: opt(nullable(str())),
+  source_workbook_ids: opt(arr(str())),
+  sheets_added: opt(arr(str())),
+  sheets_removed: opt(arr(str())),
+  sheets_retained: opt(arr(str())),
+  output_sheet_rows: opt(map(int())),
+  formula_cells_count: opt(int()),
+  summary: opt(str()),
+});
+export type WorkbookDiffStub = Static<typeof WorkbookDiffStubSchema>;
+
+export const TransformWorkbookDataSchema = obj({
+  deliverable_path: opt(nullable(str())),
+  artifact_path: opt(nullable(str())),
+  filename: str(),
+  description: str(),
+  write_mode_requested: WriteModeSchema,
+  write_mode_applied: WriteModeSchema,
+  base_workbook_id: opt(nullable(str())),
+  source_workbook_ids: opt(arr(str())),
+  exported_tables: opt(arr(str())),
+  post_write_gate: PostWriteGateResultSchema,
+  recalc_status: TransformRecalcStatusSchema,
+  workbook_diff: WorkbookDiffStubSchema,
+  complex_object_disclosure: opt(nullable(str())),
+  source_unmodified: bool(),
+  stdout: opt(str()),
+  stderr: opt(str()),
+});
+export type TransformWorkbookData = Static<typeof TransformWorkbookDataSchema>;
+
+// ---------------------------------------------------------------------------
 // 7. request_clarification (TS Runtime ClarificationHandler, never Python)
 // ---------------------------------------------------------------------------
 
@@ -1038,6 +1155,12 @@ export const TOOL_CONTRACT_SCHEMAS = {
     parameters: ExportDeliverableParamsSchema,
     data: ExportDeliverableDataSchema,
     outputSchema: makeToolEnvelopeOutputSchema(ExportDeliverableDataSchema),
+    runtimeOnly: false,
+  },
+  transform_workbook: {
+    parameters: TransformWorkbookParamsSchema,
+    data: TransformWorkbookDataSchema,
+    outputSchema: makeToolEnvelopeOutputSchema(TransformWorkbookDataSchema),
     runtimeOnly: false,
   },
   request_clarification: {
