@@ -1,22 +1,25 @@
-export type ByokProvider =
-  | "openai"
-  | "anthropic"
-  | "deepseek"
-  | "google"
-  | "openrouter"
-  | "custom";
+import {
+  clearAllByokKeys,
+  DEFAULT_BYOK_SETTINGS,
+  loadStoredSettings,
+  saveStoredSettings,
+  type ByokProvider,
+  type ByokSettings,
+} from "./settings-store";
 
-export interface ByokSettings {
-  provider: ByokProvider;
-  modelId: string;
-  baseUrl: string;
-  apiKey: string;
-  storageMode: "session" | "local";
-  reportProvider: ByokProvider | "";
-  reportModelId: string;
-  reportBaseUrl: string;
-  reportApiKey: string;
-  accessToken: string;
+export type { ByokProvider, ByokSettings };
+export { DEFAULT_BYOK_SETTINGS };
+
+export function loadByokSettings(): ByokSettings {
+  return loadStoredSettings();
+}
+
+export function saveByokSettings(settings: ByokSettings): void {
+  saveStoredSettings(settings);
+}
+
+export function clearByokSecrets(): ByokSettings {
+  return clearAllByokKeys();
 }
 
 export interface HealthResponse {
@@ -40,7 +43,7 @@ export interface WorkbookEntry {
   filename: string;
   sheet_names: string[];
   fast_path?: boolean;
-  has_complex_objects?: boolean;
+  has_complex_objects?: { charts?: boolean; pivot_tables?: boolean; vba?: boolean } | boolean;
   recalc_status?: string;
 }
 
@@ -50,6 +53,9 @@ export interface DeliverableEntry {
   url: string;
   downloadUrl: string;
   previewUrl: string;
+  degradedReason?: string | null;
+  tableIds?: string[];
+  companionFiles?: string[];
 }
 
 export interface SessionSummary {
@@ -75,21 +81,321 @@ export interface PendingClarification {
   default_option_id: string;
 }
 
+export interface ReportVersionRecord {
+  version: number;
+  filename: string;
+  timestamp: string;
+  prompt: string;
+  revisionOf: number | null;
+  gateVerdict: "PASS" | "FAIL";
+  title: string;
+  queryIds: string[];
+  modelId?: string;
+}
+
+export interface ReferenceStyleSummary {
+  distilled: true;
+  source_kind: "html" | "text" | "screenshot_description";
+  label?: string;
+  original_bytes: number;
+  distilled_chars: number;
+  external_assets_stripped: number;
+  palette: {
+    background: string;
+    surface: string;
+    primary_ink: string;
+    accent: string;
+    alert: string;
+    muted: string;
+    detected_colors: string[];
+  };
+  typography: {
+    font_family_hint: string;
+    heading_style: string;
+    numeric_style: string;
+    density: string;
+  };
+  layout_rhythm: {
+    structure: string;
+    spacing_density: string;
+    max_width_hint: string;
+    section_cadence: string;
+  };
+  card_table_style: {
+    card_surface: string;
+    border_radius_hint: string;
+    shadow_hint: string;
+    table_borders: string;
+  };
+  tone: {
+    voice: string;
+    formality: string;
+    headline_style: string;
+  };
+}
+
+export interface CriticFinding {
+  kind: string;
+  severity: "low" | "medium" | "high";
+  detail: string;
+  summary?: string | null;
+  action?: string | null;
+  evidence_query_id?: string | null;
+}
+
+export interface CriticVerdictRecord {
+  status: "PASS" | "WARN" | "FAIL";
+  attempt: number;
+  findings: CriticFinding[];
+}
+
+export interface LedgerTableView {
+  workbook_id?: string;
+  table_id: string;
+  sheet: string;
+  source_range: string;
+  status: string;
+  verification_basis?: string;
+  row_count: number;
+  excluded_summary_rows?: Array<{ row: number; level: string }>;
+  excluded_hidden_rows?: number[];
+  gate_verdicts?: Array<{ gate_id: string; verdict: string; message: string; cells?: string[] }>;
+  gate_overrides?: Array<{ gate_id: string; reason: string; sheet?: string }>;
+  table_traps?: Array<{ id: string; severity: string; message: string; cells?: string[] }>;
+}
+
+export interface LedgerQueryView {
+  query_id: string;
+  sql: string;
+  table_ids: string[];
+  total_rows: number;
+  provenance?: unknown;
+  query_traps?: Array<{ id: string; severity: string; message: string }>;
+}
+
+export interface AuditTrailerView {
+  reconciliation_mismatches?: Array<{
+    table_id: string;
+    summary_row: number;
+    level: string;
+    column: string;
+    recorded: number | null;
+    recomputed: number;
+    cells?: string[];
+  }>;
+  gate_overrides?: Array<{ gate_id: string; reason: string; table_id?: string }>;
+  traps?: Array<{ id: string; severity: string; message: string }>;
+  excluded_hidden_rows_total?: number;
+  critic_verdicts?: CriticVerdictRecord[];
+}
+
 export interface SessionSnapshot {
   sessionId: string;
   title: string;
   status: string;
   workbookName: string;
   workbooks?: WorkbookEntry[];
+  activeModelId?: string;
   sheets: string[];
   answerText: string;
   deliverables: DeliverableEntry[];
+  reportVersions?: ReportVersionRecord[];
+  activeReportVersion?: number | null;
+  referenceStyle?: ReferenceStyleSummary | null;
   pendingClarification: PendingClarification | null;
+  auditTrailer?: AuditTrailerView | null;
   ledger?: {
-    queries?: Record<string, { query_id: string; sql: string; total_rows: number; provenance?: unknown }>;
-    tables?: Record<string, { table_id: string; sheet: string; source_range: string; row_count: number }>;
+    queries?: Record<string, LedgerQueryView>;
+    tables?: Record<string, LedgerTableView>;
+    criticVerdicts?: CriticVerdictRecord[];
+    criticUnresolvedConflict?: boolean;
   };
   error: string | null;
+}
+
+export interface ViewportCell {
+  col: number;
+  coord: string;
+  value: string | number | boolean | null;
+  data_type: string;
+}
+
+export interface ViewportRow {
+  row: number;
+  is_hidden: boolean;
+  summary_tag: "group" | "total" | null;
+  cells: ViewportCell[];
+}
+
+export interface ViewportSliceResponse {
+  workbook_id: string;
+  sheet: string;
+  start_row: number;
+  end_row: number;
+  total_rows: number;
+  has_more: boolean;
+  rows: ViewportRow[];
+}
+
+export interface QueryProvenanceResponse {
+  query_id: string;
+  sql: string;
+  table_ids: string[];
+  total_rows: number;
+  workbook_id: string;
+  sheet: string;
+  granularity: string;
+  participating_rows: number[];
+  highlight_cells: string[];
+  excluded_summary_rows: Array<{ workbook_id?: string; sheet?: string; row: number; level: string }>;
+  excluded_hidden_rows: number[];
+  anomaly_cells: string[];
+  query_traps: Array<{ id: string; severity: string; message: string }>;
+}
+
+export interface DeliverableGridCell {
+  col: number;
+  coord: string;
+  formula: string | null;
+  cached_value: string | number | boolean | null;
+  display_value: string;
+  is_formula: boolean;
+  number_format: string;
+  recalc_status: string;
+}
+
+export interface DeliverableGridRow {
+  row: number;
+  cells: DeliverableGridCell[];
+}
+
+export interface DeliverableGridResponse {
+  filename: string;
+  sheets: string[];
+  active_sheet: string;
+  offset: number;
+  limit: number;
+  total_rows: number;
+  has_more: boolean;
+  recalc_status: string;
+  rows: DeliverableGridRow[];
+}
+
+export interface SourceCellCoord {
+  workbook_id: string;
+  sheet: string;
+  row: number;
+  cell?: string | null;
+}
+
+export interface ReconciliationSummaryView {
+  left_table: string;
+  right_table: string;
+  left_key: string;
+  right_key: string;
+  left_value: string;
+  right_value: string;
+  left_total: number;
+  right_total: number;
+  raw_difference: number;
+  matched_exact_count: number;
+  left_only: {
+    count: number;
+    row_count?: number;
+    total_amount: number;
+    truncated: boolean;
+    samples: Array<{ key: string; amount: number; row_count?: number; coords?: SourceCellCoord[] }>;
+  };
+  right_only: {
+    count: number;
+    row_count?: number;
+    total_amount: number;
+    truncated: boolean;
+    samples: Array<{ key: string; amount: number; row_count?: number; coords?: SourceCellCoord[] }>;
+  };
+  value_delta: {
+    count: number;
+    net_delta: number;
+    abs_delta: number;
+    truncated: boolean;
+    samples: Array<{
+      key: string;
+      left_amount: number;
+      right_amount: number;
+      delta: number;
+      left_coords?: SourceCellCoord[];
+      right_coords?: SourceCellCoord[];
+    }>;
+  };
+  suspected_key_collision: {
+    count: number;
+    net_delta: number;
+    abs_delta: number;
+    truncated: boolean;
+    samples: Array<{
+      normalized_key: string;
+      collision_type: string;
+      left_keys: string[];
+      right_keys: string[];
+      left_amount: number;
+      right_amount: number;
+      delta: number;
+      left_coords?: SourceCellCoord[];
+      right_coords?: SourceCellCoord[];
+    }>;
+  };
+  bridge: {
+    left_total: number;
+    right_total: number;
+    raw_difference: number;
+    explained_difference: number;
+    residual: number;
+    closed: boolean;
+  };
+  summary?: string;
+}
+
+export interface WorkbookDiffView {
+  status?: string;
+  base_workbook_id?: string | null;
+  source_workbook_ids?: string[];
+  added_sheets?: string[];
+  removed_sheets?: string[];
+  modified_sheets?: string[];
+  row_deltas?: Record<string, { before: number; after: number; delta: number }>;
+  col_deltas?: Record<string, { before: number; after: number; delta: number }>;
+  formula_cells_count?: number;
+  formula_template_groups?: Array<{
+    pattern: string;
+    label: string;
+    count: number;
+    sample_formula?: string | null;
+    sample_cells?: string[];
+  }>;
+  changed_cell_samples?: Array<{
+    sheet: string;
+    cell: string;
+    change_type: "added" | "modified" | "removed";
+    before?: unknown;
+    after?: unknown;
+    formula?: string | null;
+  }>;
+  changed_cells_total?: number;
+  caliber_comparisons?: Array<{
+    label: string;
+    source_value?: number | null;
+    derived_value?: number | null;
+    delta?: number | null;
+    matched: boolean;
+  }>;
+  reconciliation_summary?: ReconciliationSummaryView | null;
+  summary?: string;
+}
+
+export interface DeliverableDiffResponse {
+  filename: string;
+  diff: WorkbookDiffView;
+  reconciliation_summary: ReconciliationSummaryView | null;
 }
 
 export interface SseFrame {
@@ -98,54 +404,22 @@ export interface SseFrame {
   data: Record<string, unknown>;
 }
 
-const BYOK_STORAGE_KEY = "sheetlens_v2_byok_settings";
-
-export const DEFAULT_BYOK_SETTINGS: ByokSettings = {
-  provider: "openai",
-  modelId: "gpt-4o",
-  baseUrl: "",
-  apiKey: "",
-  storageMode: "session",
-  reportProvider: "",
-  reportModelId: "",
-  reportBaseUrl: "",
-  reportApiKey: "",
-  accessToken: "",
-};
-
-export function loadByokSettings(): ByokSettings {
-  try {
-    const raw =
-      window.sessionStorage.getItem(BYOK_STORAGE_KEY) ??
-      window.localStorage.getItem(BYOK_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_BYOK_SETTINGS };
-    const parsed = JSON.parse(raw) as Partial<ByokSettings>;
-    return { ...DEFAULT_BYOK_SETTINGS, ...parsed };
-  } catch {
-    return { ...DEFAULT_BYOK_SETTINGS };
-  }
-}
-
-export function saveByokSettings(settings: ByokSettings): void {
-  const serialized = JSON.stringify(settings);
-  if (settings.storageMode === "local") {
-    window.localStorage.setItem(BYOK_STORAGE_KEY, serialized);
-    window.sessionStorage.removeItem(BYOK_STORAGE_KEY);
-  } else {
-    window.sessionStorage.setItem(BYOK_STORAGE_KEY, serialized);
-    window.localStorage.removeItem(BYOK_STORAGE_KEY);
-  }
-}
-
-export function clearByokSecrets(): ByokSettings {
-  window.sessionStorage.removeItem(BYOK_STORAGE_KEY);
-  window.localStorage.removeItem(BYOK_STORAGE_KEY);
-  return { ...DEFAULT_BYOK_SETTINGS };
-}
-
 function authHeaders(accessToken?: string): Record<string, string> {
   const token = accessToken?.trim();
   return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+async function extractHttpErrorMessage(res: Response, fallback: string): Promise<string> {
+  const rawText = await res.text();
+  if (rawText.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(rawText) as { error?: string };
+      if (parsed.error) return parsed.error;
+    } catch (err) {
+      console.warn("[SheetLens UI] Failed to parse JSON error payload:", err);
+    }
+  }
+  return rawText.trim() || fallback;
 }
 
 export async function fetchHealth(): Promise<HealthResponse> {
@@ -222,7 +496,7 @@ export async function uploadWorkbooks(
   sessionId: string,
   files: FileList | File[],
   accessToken?: string,
-): Promise<{ workbooks: WorkbookEntry[] }> {
+): Promise<{ workbooks: WorkbookEntry[]; sheets?: string[] }> {
   const fd = new FormData();
   for (const file of Array.from(files)) {
     fd.append("files", file, file.name);
@@ -232,24 +506,192 @@ export async function uploadWorkbooks(
     headers: authHeaders(accessToken),
     body: fd,
   });
-  const data = (await res.json()) as { workbooks?: WorkbookEntry[]; error?: string };
+  const data = (await res.json()) as { workbooks?: WorkbookEntry[]; sheets?: string[]; error?: string };
   if (!res.ok) {
     throw new Error(data.error || `Workbook upload failed (HTTP ${res.status})`);
   }
-  return { workbooks: data.workbooks ?? [] };
+  return { workbooks: data.workbooks ?? [], sheets: data.sheets };
 }
 
-async function extractHttpErrorMessage(res: Response, fallback: string): Promise<string> {
-  const rawText = await res.text();
-  if (rawText.trim().startsWith("{")) {
-    try {
-      const parsed = JSON.parse(rawText) as { error?: string };
-      if (parsed.error) return parsed.error;
-    } catch (err) {
-      console.warn("[SheetLens UI] Failed to parse JSON error payload:", err);
-    }
+export async function fetchViewportSlice(
+  sessionId: string,
+  params: { workbookId?: string; sheet: string; startRow: number; endRow: number },
+  accessToken?: string,
+): Promise<ViewportSliceResponse> {
+  const qs = new URLSearchParams({
+    sheet: params.sheet,
+    start_row: String(params.startRow),
+    end_row: String(params.endRow),
+  });
+  if (params.workbookId) qs.set("workbook_id", params.workbookId);
+  const res = await fetch(
+    `/api/sessions/${encodeURIComponent(sessionId)}/viewport?${qs.toString()}`,
+    { headers: authHeaders(accessToken) },
+  );
+  if (!res.ok) {
+    throw new Error(await extractHttpErrorMessage(res, `Viewport fetch failed (HTTP ${res.status})`));
   }
-  return rawText.trim() || fallback;
+  return (await res.json()) as ViewportSliceResponse;
+}
+
+export async function fetchQueryProvenance(
+  sessionId: string,
+  queryId: string,
+  accessToken?: string,
+): Promise<QueryProvenanceResponse> {
+  const res = await fetch(
+    `/api/sessions/${encodeURIComponent(sessionId)}/provenance/${encodeURIComponent(queryId)}`,
+    { headers: authHeaders(accessToken) },
+  );
+  if (!res.ok) {
+    throw new Error(await extractHttpErrorMessage(res, `Provenance lookup failed (HTTP ${res.status})`));
+  }
+  return (await res.json()) as QueryProvenanceResponse;
+}
+
+export async function fetchDeliverableGrid(
+  sessionId: string,
+  filename: string,
+  params: { sheet?: string; offset?: number; limit?: number } = {},
+  accessToken?: string,
+): Promise<DeliverableGridResponse> {
+  const qs = new URLSearchParams();
+  if (params.sheet) qs.set("sheet", params.sheet);
+  if (params.offset !== undefined) qs.set("offset", String(params.offset));
+  if (params.limit !== undefined) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await fetch(
+    `/api/sessions/${encodeURIComponent(sessionId)}/deliverables/${encodeURIComponent(filename)}/grid${suffix}`,
+    { headers: authHeaders(accessToken) },
+  );
+  if (!res.ok) {
+    throw new Error(await extractHttpErrorMessage(res, `Derived grid load failed (HTTP ${res.status})`));
+  }
+  return (await res.json()) as DeliverableGridResponse;
+}
+
+export async function fetchDeliverableDiff(
+  sessionId: string,
+  filename: string,
+  accessToken?: string,
+): Promise<DeliverableDiffResponse> {
+  const res = await fetch(
+    `/api/sessions/${encodeURIComponent(sessionId)}/deliverables/${encodeURIComponent(filename)}/diff`,
+    { headers: authHeaders(accessToken) },
+  );
+  if (!res.ok) {
+    throw new Error(await extractHttpErrorMessage(res, `Workbook diff load failed (HTTP ${res.status})`));
+  }
+  return (await res.json()) as DeliverableDiffResponse;
+}
+
+export async function promoteDeliverable(
+  sessionId: string,
+  params: {
+    artifact_path: string;
+    recalc_status?: string;
+    allow_uncached_formulas?: boolean;
+  },
+  accessToken?: string,
+): Promise<{
+  ok: boolean;
+  status: string;
+  workbook?: WorkbookEntry;
+  workbooks?: WorkbookEntry[];
+  recalc_status?: string;
+  uncached_formulas?: number;
+}> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/workbooks/promote`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...authHeaders(accessToken),
+    },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json()) as {
+    ok: boolean;
+    status: string;
+    workbook?: WorkbookEntry;
+    workbooks?: WorkbookEntry[];
+    recalc_status?: string;
+    uncached_formulas?: number;
+    error?: string;
+  };
+  if (!res.ok && res.status !== 409) {
+    throw new Error(data.error || `Promote failed (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+export async function fetchReportVersions(
+  sessionId: string,
+  accessToken?: string,
+): Promise<{ activeVersion: number | null; versions: ReportVersionRecord[] }> {
+  const res = await fetch(
+    `/api/sessions/${encodeURIComponent(sessionId)}/reports/versions`,
+    { headers: authHeaders(accessToken) },
+  );
+  if (!res.ok) {
+    throw new Error(await extractHttpErrorMessage(res, `Failed to load report versions (HTTP ${res.status})`));
+  }
+  return (await res.json()) as { activeVersion: number | null; versions: ReportVersionRecord[] };
+}
+
+export async function rollbackReportVersion(
+  sessionId: string,
+  version: number,
+  accessToken?: string,
+): Promise<{
+  ok: boolean;
+  activeVersion: number;
+  version: number;
+  filename: string;
+  title: string;
+  html: string;
+  versions: ReportVersionRecord[];
+}> {
+  const res = await fetch(
+    `/api/sessions/${encodeURIComponent(sessionId)}/reports/v${version}/rollback`,
+    {
+      method: "POST",
+      headers: authHeaders(accessToken),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(await extractHttpErrorMessage(res, `Rollback failed (HTTP ${res.status})`));
+  }
+  return (await res.json()) as {
+    ok: boolean;
+    activeVersion: number;
+    version: number;
+    filename: string;
+    title: string;
+    html: string;
+    versions: ReportVersionRecord[];
+  };
+}
+
+export async function uploadReferenceStyle(
+  sessionId: string,
+  payload: { kind: "html" | "text" | "screenshot_description"; content: string; label?: string },
+  accessToken?: string,
+): Promise<{ ok: boolean; referenceStyle: ReferenceStyleSummary }> {
+  const res = await fetch(
+    `/api/sessions/${encodeURIComponent(sessionId)}/reference-style`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeaders(accessToken),
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(await extractHttpErrorMessage(res, `Reference style upload failed (HTTP ${res.status})`));
+  }
+  return (await res.json()) as { ok: boolean; referenceStyle: ReferenceStyleSummary };
 }
 
 export async function submitClarification(
@@ -298,6 +740,7 @@ export async function streamChatTurn(
     settings: ByokSettings;
     reasoningEffort: string;
     verifyPolicy: string;
+    preloadPlaybooks?: string[];
   },
   onFrame: (frame: SseFrame) => void,
   signal?: AbortSignal,
@@ -307,6 +750,10 @@ export async function streamChatTurn(
     reasoningEffort: params.reasoningEffort,
     verifyPolicy: params.verifyPolicy,
     verify: params.verifyPolicy !== "off",
+    locale: params.settings.locale,
+    ...(params.preloadPlaybooks && params.preloadPlaybooks.length > 0
+      ? { preloadPlaybooks: params.preloadPlaybooks }
+      : {}),
   };
   if (params.settings.modelId.trim()) {
     body.provider = params.settings.provider;
@@ -366,8 +813,8 @@ export async function streamChatTurn(
         try {
           const data = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
           onFrame({ id, event, data });
-        } catch {
-          // ignore malformed SSE chunk
+        } catch (err) {
+          console.warn("[SheetLens UI] Ignored malformed SSE chunk:", err);
         }
       }
     }

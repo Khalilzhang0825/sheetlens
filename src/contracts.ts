@@ -1139,6 +1139,41 @@ export interface ViewportSliceData {
   rows: ViewportRow[];
 }
 
+export interface DeliverableGridParams {
+  filename: string;
+  sheet?: string;
+  offset?: number;
+  limit?: number;
+}
+
+export interface DeliverableGridCell {
+  col: number;
+  coord: string;
+  formula: string | null;
+  cached_value: JsonScalar;
+  display_value: string;
+  is_formula: boolean;
+  number_format: string;
+  recalc_status: RecalcStatus;
+}
+
+export interface DeliverableGridRow {
+  row: number;
+  cells: DeliverableGridCell[];
+}
+
+export interface DeliverableGridData {
+  filename: string;
+  sheets: string[];
+  active_sheet: string;
+  offset: number;
+  limit: number;
+  total_rows: number;
+  has_more: boolean;
+  recalc_status: RecalcStatus;
+  rows: DeliverableGridRow[];
+}
+
 export interface AddWorkbookParams {
   path: string;
   workbook_id?: string;

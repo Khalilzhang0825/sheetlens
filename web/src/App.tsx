@@ -4,40 +4,81 @@ import {
   createEmptySession,
   fetchArtifactText,
   fetchHealth,
+  fetchQueryProvenance,
+  fetchReportVersions,
   fetchSessionSnapshot,
   fetchSessions,
   loadByokSettings,
+  rollbackReportVersion,
+  saveByokSettings,
   streamChatTurn,
   submitClarification,
+  uploadReferenceStyle,
   uploadWorkbooks,
+  type AuditTrailerView,
   type ByokSettings,
+  type CriticVerdictRecord,
   type DeliverableEntry,
   type HealthResponse,
+  type LedgerTableView,
   type PendingClarification,
+  type ReferenceStyleSummary,
+  type ReportVersionRecord,
   type SessionSummary,
+  type SourceCellCoord,
   type WorkbookEntry,
 } from "./lib/api";
+import { t, type UiLocale } from "./lib/i18n";
+import {
+  resolveProvenanceHighlights,
+  resolveReconJump,
+  type GridSelectionChip,
+  type RightInspectorTab,
+  type SourceGridHighlightState,
+} from "./lib/workbench-state";
+import { AuditRiskTab } from "./components/AuditRiskTab";
 import { ChatStreamPane, type ChatTimelineItem } from "./components/ChatStreamPane";
+import { DerivedGridTab } from "./components/DerivedGridTab";
 import { ReportPreviewPane } from "./components/ReportPreviewPane";
+import { SettingsModal } from "./components/SettingsModal";
+import { SourceGridTab } from "./components/SourceGridTab";
 import { ThreadSidebar } from "./components/ThreadSidebar";
 
 export function App() {
   const [settings, setSettings] = useState<ByokSettings>(() => loadByokSettings());
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [workbooks, setWorkbooks] = useState<WorkbookEntry[]>([]);
+  const [tables, setTables] = useState<Record<string, LedgerTableView>>({});
+  const [auditTrailer, setAuditTrailer] = useState<AuditTrailerView | null>(null);
+  const [criticVerdicts, setCriticVerdicts] = useState<CriticVerdictRecord[]>([]);
   const [deliverables, setDeliverables] = useState<DeliverableEntry[]>([]);
+  const [reportVersions, setReportVersions] = useState<ReportVersionRecord[]>([]);
+  const [activeReportVersion, setActiveReportVersion] = useState<number | null>(null);
+  const [referenceStyle, setReferenceStyle] = useState<ReferenceStyleSummary | null>(null);
   const [selectedReport, setSelectedReport] = useState<string | null>(null);
   const [reportHtml, setReportHtml] = useState("");
+  const [activeTab, setActiveTab] = useState<RightInspectorTab>("source");
+  const [sourceHighlight, setSourceHighlight] = useState<SourceGridHighlightState | null>(null);
   const [highlightedQueryId, setHighlightedQueryId] = useState<string | null>(null);
+  const [selectionChips, setSelectionChips] = useState<GridSelectionChip[]>([]);
+  const [activePlaybooks, setActivePlaybooks] = useState<string[]>([]);
   const [messages, setMessages] = useState<ChatTimelineItem[]>([]);
   const [pendingClarification, setPendingClarification] = useState<PendingClarification | null>(null);
   const [streaming, setStreaming] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [reasoningEffort, setReasoningEffort] = useState("auto");
+  const [reasoningEffort, setReasoningEffort] = useState("medium");
   const [verifyPolicy, setVerifyPolicy] = useState("smart");
   const abortRef = useRef<AbortController | null>(null);
+
+  const locale: UiLocale = settings.locale;
+
+  const updateSettings = useCallback((next: ByokSettings) => {
+    saveByokSettings(next);
+    setSettings(next);
+  }, []);
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -52,10 +93,17 @@ export function App() {
     async (sessionId: string) => {
       setActiveSessionId(sessionId);
       setHighlightedQueryId(null);
+      setSourceHighlight(null);
       try {
         const snap = await fetchSessionSnapshot(sessionId, settings.accessToken);
         setWorkbooks(snap.workbooks ?? []);
+        setTables(snap.ledger?.tables ?? {});
+        setAuditTrailer(snap.auditTrailer ?? null);
+        setCriticVerdicts(snap.ledger?.criticVerdicts ?? snap.auditTrailer?.critic_verdicts ?? []);
         setDeliverables(snap.deliverables ?? []);
+        setReportVersions(snap.reportVersions ?? []);
+        setActiveReportVersion(snap.activeReportVersion ?? null);
+        setReferenceStyle(snap.referenceStyle ?? null);
         setPendingClarification(snap.pendingClarification ?? null);
         if (snap.answerText) {
           setMessages([{ id: `snap-${sessionId}`, role: "assistant", text: snap.answerText }]);
@@ -98,7 +146,11 @@ export function App() {
     const { sessionId } = await createEmptySession("New Workbook Session", settings.accessToken);
     setActiveSessionId(sessionId);
     setWorkbooks([]);
+    setTables({});
     setDeliverables([]);
+    setReportVersions([]);
+    setActiveReportVersion(null);
+    setReferenceStyle(null);
     setReportHtml("");
     setMessages([]);
     await refreshSessions();
@@ -110,11 +162,21 @@ export function App() {
       const { sessionId } = await createEmptySession("New Workbook Session", settings.accessToken);
       setActiveSessionId(sessionId);
       setWorkbooks([]);
+      setTables({});
+      setAuditTrailer(null);
+      setCriticVerdicts([]);
       setDeliverables([]);
+      setReportVersions([]);
+      setActiveReportVersion(null);
+      setReferenceStyle(null);
       setSelectedReport(null);
       setReportHtml("");
+      setSourceHighlight(null);
+      setHighlightedQueryId(null);
+      setSelectionChips([]);
       setMessages([]);
       setPendingClarification(null);
+      setActiveTab("source");
       await refreshSessions();
     } catch (err) {
       setMessages([
@@ -127,12 +189,13 @@ export function App() {
     }
   };
 
-  const handleUploadFiles = async (files: FileList) => {
+  const handleUploadFiles = async (files: FileList | File[]) => {
     setUploading(true);
     try {
       const sid = await ensureSession();
       const res = await uploadWorkbooks(sid, files, settings.accessToken);
       setWorkbooks(res.workbooks);
+      setActiveTab("source");
       await refreshSessions();
     } catch (err) {
       setMessages((prev) => [
@@ -148,6 +211,16 @@ export function App() {
     }
   };
 
+  const handleUploadReferenceStyle = async (payload: {
+    kind: "html" | "text" | "screenshot_description";
+    content: string;
+    label?: string;
+  }) => {
+    const sid = await ensureSession();
+    const res = await uploadReferenceStyle(sid, payload, settings.accessToken);
+    setReferenceStyle(res.referenceStyle);
+  };
+
   const handleSelectDeliverable = async (filename: string) => {
     if (!activeSessionId) return;
     setSelectedReport(filename);
@@ -158,6 +231,41 @@ export function App() {
       console.warn("[SheetLens UI] Failed to load report artifact:", err);
     }
   };
+
+  const handleRollbackVersion = async (version: number) => {
+    if (!activeSessionId) return;
+    const res = await rollbackReportVersion(activeSessionId, version, settings.accessToken);
+    setReportHtml(res.html);
+    setSelectedReport(res.filename);
+    setActiveReportVersion(res.activeVersion);
+    setReportVersions(res.versions);
+  };
+
+  // Tri-linked jump: clicking [q_01] from Chat, Report iframe, or Critic finding -> Source Grid highlight!
+  const handleJumpQuery = useCallback(
+    async (queryId: string) => {
+      setHighlightedQueryId(queryId);
+      setActiveTab("source");
+      if (!activeSessionId) return;
+      try {
+        const prov = await fetchQueryProvenance(activeSessionId, queryId, settings.accessToken);
+        setSourceHighlight(resolveProvenanceHighlights(prov));
+      } catch (err) {
+        console.warn(`[SheetLens UI] Could not resolve provenance for ${queryId}:`, err);
+      }
+    },
+    [activeSessionId, settings.accessToken],
+  );
+
+  // Tri-linked jump: clicking a source coordinate in 4-Bucket Reconciliation -> Source Grid highlight!
+  const handleJumpToSourceCoord = useCallback((coord: SourceCellCoord, label?: string) => {
+    setSourceHighlight(resolveReconJump(coord, label));
+    setActiveTab("source");
+  }, []);
+
+  const handleAddSelectionChip = useCallback((chip: GridSelectionChip) => {
+    setSelectionChips((prev) => (prev.some((c) => c.id === chip.id) ? prev : [...prev, chip]));
+  }, []);
 
   const handleSendMessage = async (prompt: string) => {
     const sid = await ensureSession();
@@ -172,7 +280,13 @@ export function App() {
     try {
       await streamChatTurn(
         sid,
-        { prompt, settings, reasoningEffort, verifyPolicy },
+        {
+          prompt,
+          settings,
+          reasoningEffort,
+          verifyPolicy,
+          preloadPlaybooks: activePlaybooks,
+        },
         (frame) => {
           if (frame.event === "message_update") {
             const fullText = String(frame.data.fullText ?? "");
@@ -201,6 +315,9 @@ export function App() {
             setPendingClarification(frame.data as unknown as PendingClarification);
           } else if (frame.event === "clarification_resolved") {
             setPendingClarification(null);
+          } else if (frame.event === "critic_verdict") {
+            const all = frame.data.allVerdicts as CriticVerdictRecord[] | undefined;
+            if (all) setCriticVerdicts(all);
           } else if (frame.event === "session_error") {
             setMessages((prev) => [
               ...prev,
@@ -212,13 +329,33 @@ export function App() {
             ]);
           } else if (frame.event === "session_complete") {
             const delivs = (frame.data.deliverables as DeliverableEntry[] | undefined) ?? [];
+            const wbs = frame.data.workbooks as WorkbookEntry[] | undefined;
+            const trailer = frame.data.auditTrailer as AuditTrailerView | undefined;
             setDeliverables(delivs);
+            if (wbs && wbs.length > 0) setWorkbooks(wbs);
+            if (trailer) setAuditTrailer(trailer);
+
+            void fetchSessionSnapshot(sid, settings.accessToken)
+              .then((snap) => {
+                setTables(snap.ledger?.tables ?? {});
+                setCriticVerdicts(snap.ledger?.criticVerdicts ?? snap.auditTrailer?.critic_verdicts ?? []);
+                setReportVersions(snap.reportVersions ?? []);
+                setActiveReportVersion(snap.activeReportVersion ?? null);
+              })
+              .catch((e) => console.warn("[SheetLens UI] Post-turn snapshot refresh failed:", e));
+
             const htmlDoc = [...delivs].reverse().find((d) => d.filename.toLowerCase().endsWith(".html"));
             if (htmlDoc) {
               setSelectedReport(htmlDoc.filename);
               void fetchArtifactText(sid, htmlDoc.filename, settings.accessToken)
                 .then(setReportHtml)
                 .catch((e) => console.warn("[SheetLens UI] Could not load report:", e));
+              void fetchReportVersions(sid, settings.accessToken)
+                .then((rv) => {
+                  setReportVersions(rv.versions);
+                  setActiveReportVersion(rv.activeVersion);
+                })
+                .catch((e) => console.warn("[SheetLens UI] Could not load report versions:", e));
             }
           }
         },
@@ -266,42 +403,166 @@ export function App() {
     }
   };
 
+  const derivedCount = deliverables.filter((d) => {
+    const l = d.filename.toLowerCase();
+    return l.endsWith(".xlsx") || l.endsWith(".xlsm") || l.endsWith(".csv");
+  }).length;
+  const htmlCount = deliverables.filter((d) => d.filename.toLowerCase().endsWith(".html")).length;
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-stone-50">
       <ThreadSidebar
         sessions={sessions}
         activeSessionId={activeSessionId}
         workbooks={workbooks}
+        referenceStyle={referenceStyle}
         health={health}
         settings={settings}
         uploading={uploading}
         onSelectSession={loadSession}
         onCreateSession={handleCreateSession}
         onUploadFiles={handleUploadFiles}
-        onUpdateSettings={setSettings}
+        onUploadReferenceStyle={handleUploadReferenceStyle}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
+
       <ChatStreamPane
         messages={messages}
         pendingClarification={pendingClarification}
         streaming={streaming}
+        settings={settings}
         reasoningEffort={reasoningEffort}
         verifyPolicy={verifyPolicy}
+        selectionChips={selectionChips}
+        activePlaybooks={activePlaybooks}
+        onTogglePlaybook={(id) =>
+          setActivePlaybooks((prev) =>
+            prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id],
+          )
+        }
+        onRemoveSelectionChip={(id) =>
+          setSelectionChips((prev) => prev.filter((c) => c.id !== id))
+        }
+        onClearSelectionChips={() => setSelectionChips([])}
         onChangeReasoningEffort={setReasoningEffort}
         onChangeVerifyPolicy={setVerifyPolicy}
+        onQuickSwitchModel={(modelId) => updateSettings({ ...settings, modelId })}
+        onToggleLocale={(nextLocale) => updateSettings({ ...settings, locale: nextLocale })}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onJumpQuery={(qid) => void handleJumpQuery(qid)}
         onSendMessage={handleSendMessage}
         onResolveClarification={handleResolveClarification}
         onAbort={handleAbort}
       />
-      <ReportPreviewPane
-        sessionId={activeSessionId}
-        deliverables={deliverables}
-        selectedFilename={selectedReport}
-        reportHtml={reportHtml}
-        highlightedQueryId={highlightedQueryId}
-        onSelectDeliverable={handleSelectDeliverable}
-        onJumpQuery={setHighlightedQueryId}
+
+      {/* Right 4-Tab Tri-Linked Inspector */}
+      <section className="flex h-full w-[46%] min-w-[400px] flex-col border-l border-stone-200 bg-white">
+        <nav
+          aria-label="Tri-Linked Inspector Tabs"
+          className="flex items-center border-b border-stone-200 bg-stone-100/80 px-2 pt-1.5"
+        >
+          {(
+            [
+              { id: "source", label: t(locale, "tab.sourceGrid"), badge: workbooks.length },
+              { id: "derived", label: t(locale, "tab.derivedGrid"), badge: derivedCount },
+              {
+                id: "report",
+                label: t(locale, "tab.reportPreview"),
+                badge: reportVersions.length || htmlCount,
+              },
+              { id: "audit", label: t(locale, "tab.auditRisk"), badge: criticVerdicts.length },
+            ] as const
+          ).map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`flex items-center gap-1.5 rounded-t-lg border-x border-t px-3 py-2 text-xs font-medium transition ${
+                  active
+                    ? "border-stone-200 bg-white text-stone-900"
+                    : "border-transparent text-stone-500 hover:text-stone-800"
+                }`}
+              >
+                <span>{tab.label}</span>
+                {tab.badge > 0 && (
+                  <span className="rounded-full bg-stone-200 px-1.5 py-0.5 text-[10px] font-semibold text-stone-700">
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="min-h-0 flex-1 overflow-hidden">
+          {activeTab === "source" && (
+            <SourceGridTab
+              sessionId={activeSessionId}
+              workbooks={workbooks}
+              tables={tables}
+              highlight={sourceHighlight}
+              accessToken={settings.accessToken}
+              locale={locale}
+              onAddSelectionChip={handleAddSelectionChip}
+              onClearHighlight={() => {
+                setSourceHighlight(null);
+                setHighlightedQueryId(null);
+              }}
+            />
+          )}
+
+          {activeTab === "derived" && (
+            <DerivedGridTab
+              sessionId={activeSessionId}
+              deliverables={deliverables}
+              accessToken={settings.accessToken}
+              locale={locale}
+              onPromotedWorkbooks={setWorkbooks}
+              onJumpToSourceCoord={handleJumpToSourceCoord}
+            />
+          )}
+
+          {activeTab === "report" && (
+            <ReportPreviewPane
+              sessionId={activeSessionId}
+              deliverables={deliverables}
+              selectedFilename={selectedReport}
+              reportHtml={reportHtml}
+              reportVersions={reportVersions}
+              activeReportVersion={activeReportVersion}
+              highlightedQueryId={highlightedQueryId}
+              locale={locale}
+              onSelectDeliverable={handleSelectDeliverable}
+              onRollbackVersion={handleRollbackVersion}
+              onJumpQuery={(qid) => void handleJumpQuery(qid)}
+            />
+          )}
+
+          {activeTab === "audit" && (
+            <AuditRiskTab
+              sessionId={activeSessionId}
+              deliverables={deliverables}
+              auditTrailer={auditTrailer}
+              tables={tables}
+              criticVerdicts={criticVerdicts}
+              locale={locale}
+              onJumpQuery={(qid) => void handleJumpQuery(qid)}
+            />
+          )}
+        </div>
+      </section>
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        health={health}
+        onUpdateSettings={updateSettings}
+        onClose={() => setSettingsOpen(false)}
       />
     </div>
   );
 }
+
 export default App;

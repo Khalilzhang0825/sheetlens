@@ -969,6 +969,41 @@ class ViewportSliceData(StrictModel):
     rows: list[ViewportRow]
 
 
+class DeliverableGridParams(StrictModel):
+    filename: str = Field(min_length=1)
+    sheet: str | None = None
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=100, ge=1)
+
+
+class DeliverableGridCell(StrictModel):
+    col: int
+    coord: str
+    formula: str | None = None
+    cached_value: JsonScalar = None
+    display_value: str = ""
+    is_formula: bool = False
+    number_format: str = "General"
+    recalc_status: RecalcStatus = "not_applicable"
+
+
+class DeliverableGridRow(StrictModel):
+    row: int
+    cells: list[DeliverableGridCell]
+
+
+class DeliverableGridData(StrictModel):
+    filename: str
+    sheets: list[str]
+    active_sheet: str
+    offset: int
+    limit: int
+    total_rows: int
+    has_more: bool
+    recalc_status: RecalcStatus
+    rows: list[DeliverableGridRow]
+
+
 class AddWorkbookParams(StrictModel):
     path: str = Field(min_length=1)
     workbook_id: str | None = None

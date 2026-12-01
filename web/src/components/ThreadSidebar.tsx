@@ -1,109 +1,132 @@
 import React, { useState } from "react";
-import {
-  clearByokSecrets,
-  saveByokSettings,
-  testProvider,
-  type ByokProvider,
-  type ByokSettings,
-  type HealthResponse,
-  type SessionSummary,
-  type WorkbookEntry,
+import type {
+  ByokSettings,
+  HealthResponse,
+  ReferenceStyleSummary,
+  SessionSummary,
+  WorkbookEntry,
 } from "../lib/api";
+import { t, type UiLocale } from "../lib/i18n";
 
 interface ThreadSidebarProps {
   sessions: SessionSummary[];
   activeSessionId: string | null;
   workbooks: WorkbookEntry[];
+  referenceStyle: ReferenceStyleSummary | null;
   health: HealthResponse | null;
   settings: ByokSettings;
   uploading: boolean;
   onSelectSession: (id: string) => void;
   onCreateSession: () => void;
-  onUploadFiles: (files: FileList) => void;
-  onUpdateSettings: (next: ByokSettings) => void;
+  onUploadFiles: (files: FileList | File[]) => void;
+  onUploadReferenceStyle: (payload: {
+    kind: "html" | "text" | "screenshot_description";
+    content: string;
+    label?: string;
+  }) => Promise<void>;
+  onOpenSettings: () => void;
 }
-
-const PROVIDERS: Array<{ id: ByokProvider; label: string }> = [
-  { id: "openai", label: "OpenAI" },
-  { id: "anthropic", label: "Anthropic" },
-  { id: "deepseek", label: "DeepSeek" },
-  { id: "google", label: "Google Gemini" },
-  { id: "openrouter", label: "OpenRouter" },
-  { id: "custom", label: "Custom OpenAI-Compatible" },
-];
 
 export function ThreadSidebar({
   sessions,
   activeSessionId,
   workbooks,
+  referenceStyle,
   health,
   settings,
   uploading,
   onSelectSession,
   onCreateSession,
   onUploadFiles,
-  onUpdateSettings,
+  onUploadReferenceStyle,
+  onOpenSettings,
 }: ThreadSidebarProps) {
-  const [showByok, setShowByok] = useState(false);
-  const [testState, setTestState] = useState<{ status: "idle" | "testing" | "ok" | "err"; msg: string }>({
-    status: "idle",
-    msg: "",
-  });
+  const [dragOver, setDragOver] = useState(false);
+  const [showRefDrawer, setShowRefDrawer] = useState(false);
+  const [refText, setRefText] = useState("");
+  const [savingRef, setSavingRef] = useState(false);
+  const locale: UiLocale = settings.locale;
 
-  const handleField = <K extends keyof ByokSettings>(key: K, value: ByokSettings[K]) => {
-    const next = { ...settings, [key]: value };
-    saveByokSettings(next);
-    onUpdateSettings(next);
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      onUploadFiles(e.dataTransfer.files);
+    }
   };
 
-  const handleClearKey = () => {
-    const cleared = clearByokSecrets();
-    onUpdateSettings(cleared);
-    setTestState({ status: "idle", msg: "Keys cleared from browser storage." });
-  };
-
-  const handleTest = async () => {
-    setTestState({ status: "testing", msg: "Testing connectivity..." });
+  const handleRefFileChange = async (file: File) => {
+    setSavingRef(true);
     try {
-      const res = await testProvider(settings);
-      setTestState({
-        status: res.ok ? "ok" : "err",
-        msg: res.ok
-          ? `Connected (${res.latencyMs ?? 0}ms)`
-          : `${res.errorCode ? `[${res.errorCode}] ` : ""}${res.message}`,
-      });
+      const content = await file.text();
+      const kind =
+        file.name.toLowerCase().endsWith(".html") || file.name.toLowerCase().endsWith(".htm")
+          ? "html"
+          : "text";
+      await onUploadReferenceStyle({ kind, content, label: file.name });
+      setShowRefDrawer(false);
     } catch (err) {
-      setTestState({
-        status: "err",
-        msg: err instanceof Error ? err.message : String(err),
+      console.warn("[SheetLens UI] Failed to upload reference style:", err);
+    } finally {
+      setSavingRef(false);
+    }
+  };
+
+  const handleRefTextSubmit = async () => {
+    if (!refText.trim()) return;
+    setSavingRef(true);
+    try {
+      const isHtml = /<html|<style|<div|<head/i.test(refText);
+      await onUploadReferenceStyle({
+        kind: isHtml ? "html" : "text",
+        content: refText.trim(),
+        label: isHtml ? "pasted-style.html" : "style-notes.txt",
       });
+      setRefText("");
+      setShowRefDrawer(false);
+    } catch (err) {
+      console.warn("[SheetLens UI] Failed to distill pasted reference style:", err);
+    } finally {
+      setSavingRef(false);
     }
   };
 
   return (
-    <aside className="flex h-full w-72 shrink-0 flex-col border-r border-stone-200 bg-white">
-      <div className="flex items-center justify-between border-b border-stone-200 px-4 py-3">
+    <aside className="flex h-full w-68 shrink-0 flex-col border-r border-stone-200 bg-white">
+      <div className="flex items-center justify-between border-b border-stone-200 px-3.5 py-3">
         <div>
-          <h1 className="text-sm font-semibold tracking-tight text-stone-900">SheetLens v2</h1>
-          <p className="text-[11px] text-stone-500">M2 Live Preview Shell</p>
+          <h1 className="text-sm font-semibold tracking-tight text-stone-900">
+            {t(locale, "app.title")}
+          </h1>
+          <p className="text-[11px] text-stone-500">{t(locale, "app.subtitle")}</p>
         </div>
         <button
           type="button"
           onClick={onCreateSession}
           className="rounded-md bg-stone-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-stone-700"
         >
-          + New
+          {t(locale, "nav.newSession")}
         </button>
       </div>
 
-      {/* Multi-file Workbook Workspace */}
-      <div className="border-b border-stone-200 p-3">
+      {/* Multi-file Drag-and-Drop Workbook Workspace */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={handleDrop}
+        className={`border-b border-stone-200 p-3 transition ${
+          dragOver ? "bg-amber-50/70" : ""
+        }`}
+      >
         <div className="mb-2 flex items-center justify-between">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-            Workbook Workspace ({workbooks.length})
+            {t(locale, "nav.workspace")} ({workbooks.length})
           </span>
           <label className="cursor-pointer rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100">
-            {uploading ? "Uploading..." : "+ Upload"}
+            {uploading ? t(locale, "nav.uploading") : t(locale, "nav.upload")}
             <input
               type="file"
               multiple
@@ -121,11 +144,11 @@ export function ThreadSidebar({
         </div>
 
         {workbooks.length === 0 ? (
-          <p className="rounded border border-dashed border-stone-200 px-2.5 py-2 text-xs text-stone-400">
-            Drop or upload one or more .xlsx / .csv files.
+          <p className="rounded border border-dashed border-stone-300 px-2.5 py-2.5 text-center text-[11px] text-stone-400">
+            {t(locale, "nav.dropHint")}
           </p>
         ) : (
-          <ul className="space-y-1.5">
+          <ul className="max-h-36 space-y-1.5 overflow-y-auto">
             {workbooks.map((wb) => (
               <li
                 key={wb.workbook_id}
@@ -134,7 +157,8 @@ export function ThreadSidebar({
                 <div className="min-w-0">
                   <div className="truncate font-medium text-stone-800">{wb.filename}</div>
                   <div className="text-[10px] text-stone-500">
-                    {wb.workbook_id} · {wb.sheet_names?.length ?? 0} sheets
+                    <span className="font-mono font-semibold text-stone-700">{wb.workbook_id}</span> ·{" "}
+                    {wb.sheet_names?.length ?? 0} sheets
                     {wb.fast_path ? " · fast-path" : ""}
                   </div>
                 </div>
@@ -144,10 +168,90 @@ export function ThreadSidebar({
         )}
       </div>
 
-      {/* Threads List */}
+      {/* Reference Style 5-Token Distiller */}
+      <div className="border-b border-stone-200 p-3">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+            {t(locale, "nav.referenceStyle")}
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowRefDrawer((v) => !v)}
+            className="rounded border border-stone-300 px-2 py-0.5 text-[10px] font-medium text-stone-700 hover:bg-stone-100"
+          >
+            {showRefDrawer ? "×" : t(locale, "nav.uploadStyle")}
+          </button>
+        </div>
+
+        {referenceStyle && (
+          <div className="mt-2 rounded-md border border-stone-200 bg-stone-50 p-2 text-[10px]">
+            <div className="flex items-center justify-between font-medium text-stone-800">
+              <span className="truncate">{referenceStyle.label || referenceStyle.source_kind}</span>
+              <div className="flex items-center gap-1">
+                {[
+                  referenceStyle.palette.background,
+                  referenceStyle.palette.primary_ink,
+                  referenceStyle.palette.accent,
+                  referenceStyle.palette.alert,
+                ].map((hex, i) => (
+                  <span
+                    key={i}
+                    title={hex}
+                    className="h-3 w-3 rounded-xs border border-stone-300"
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </div>
+            </div>
+            <div className="mt-1 truncate text-stone-500">
+              {referenceStyle.layout_rhythm.structure} · {referenceStyle.tone.voice}
+            </div>
+          </div>
+        )}
+
+        {showRefDrawer && (
+          <div className="mt-2 space-y-2 rounded-md border border-stone-200 bg-stone-50 p-2 text-[11px]">
+            <label className="block cursor-pointer rounded border border-dashed border-stone-300 bg-white px-2 py-1.5 text-center text-[10px] text-stone-600 hover:bg-stone-100">
+              {savingRef ? "Distilling..." : "Choose .html / .txt reference"}
+              <input
+                type="file"
+                accept=".html,.htm,.txt,.md"
+                disabled={savingRef}
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleRefFileChange(f);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            <textarea
+              rows={2}
+              value={refText}
+              onChange={(e) => setRefText(e.target.value)}
+              placeholder={
+                locale === "zh"
+                  ? "或粘贴参考 HTML / 风格描述..."
+                  : "Or paste reference HTML / style notes..."
+              }
+              className="w-full rounded border border-stone-300 bg-white p-1.5 text-[11px]"
+            />
+            <button
+              type="button"
+              disabled={savingRef || !refText.trim()}
+              onClick={() => void handleRefTextSubmit()}
+              className="w-full rounded bg-stone-900 py-1 text-[11px] font-medium text-white hover:bg-stone-700 disabled:opacity-40"
+            >
+              {locale === "zh" ? "提取 5-Token 视觉风格" : "Distill 5-Token Style"}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Sessions List */}
       <div className="flex-1 overflow-y-auto p-3">
         <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-          Sessions
+          {t(locale, "nav.sessions")}
         </div>
         <ul className="space-y-1">
           {sessions.map((s) => {
@@ -174,124 +278,18 @@ export function ThreadSidebar({
         </ul>
       </div>
 
-      {/* BYOK & Health Footer */}
+      {/* Settings Trigger & Runtime Health Footer */}
       <div className="border-t border-stone-200 bg-stone-50 p-3">
         <button
           type="button"
-          onClick={() => setShowByok((v) => !v)}
-          className="flex w-full items-center justify-between rounded-md border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50"
+          onClick={onOpenSettings}
+          className="flex w-full items-center justify-between rounded-md border border-stone-300 bg-white px-2.5 py-2 text-xs font-medium text-stone-800 hover:bg-stone-100"
         >
-          <span>BYOK Model &amp; Keys</span>
-          <span className="text-[10px] text-stone-400">{showByok ? "Hide" : settings.modelId || "Configure"}</span>
+          <span>⚙ {t(locale, "nav.settings")}</span>
+          <span className="max-w-[95px] truncate rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] text-stone-600">
+            {settings.modelId || settings.provider}
+          </span>
         </button>
-
-        {showByok && (
-          <div className="mt-2.5 space-y-2 rounded-md border border-stone-200 bg-white p-2.5 text-xs">
-            <label className="block">
-              <span className="text-[10px] font-medium text-stone-500">Provider</span>
-              <select
-                value={settings.provider}
-                onChange={(e) => handleField("provider", e.target.value as ByokProvider)}
-                className="mt-0.5 w-full rounded border border-stone-300 px-2 py-1 text-xs"
-              >
-                {PROVIDERS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="block">
-              <span className="text-[10px] font-medium text-stone-500">Model ID (arbitrary custom allowed)</span>
-              <input
-                type="text"
-                value={settings.modelId}
-                onChange={(e) => handleField("modelId", e.target.value)}
-                placeholder="e.g. deepseek-reasoner / qwen-max"
-                className="mt-0.5 w-full rounded border border-stone-300 px-2 py-1 text-xs"
-              />
-            </label>
-
-            <label className="block">
-              <span className="text-[10px] font-medium text-stone-500">Base URL (optional / custom proxy)</span>
-              <input
-                type="url"
-                value={settings.baseUrl}
-                onChange={(e) => handleField("baseUrl", e.target.value)}
-                placeholder="https://api.openai.com/v1"
-                className="mt-0.5 w-full rounded border border-stone-300 px-2 py-1 text-xs"
-              />
-            </label>
-
-            <label className="block">
-              <span className="text-[10px] font-medium text-stone-500">API Key ({settings.storageMode}Storage)</span>
-              <input
-                type="password"
-                value={settings.apiKey}
-                onChange={(e) => handleField("apiKey", e.target.value)}
-                placeholder="sk-..."
-                autoComplete="off"
-                className="mt-0.5 w-full rounded border border-stone-300 px-2 py-1 text-xs"
-              />
-            </label>
-
-            <label className="block">
-              <span className="text-[10px] font-medium text-stone-500">Report Designer Model Override (optional)</span>
-              <input
-                type="text"
-                value={settings.reportModelId}
-                onChange={(e) => handleField("reportModelId", e.target.value)}
-                placeholder="e.g. claude-sonnet-4-5-20250929"
-                className="mt-0.5 w-full rounded border border-stone-300 px-2 py-1 text-xs"
-              />
-            </label>
-
-            {health?.authRequired && (
-              <label className="block">
-                <span className="text-[10px] font-medium text-stone-500">Server Access Token</span>
-                <input
-                  type="password"
-                  value={settings.accessToken}
-                  onChange={(e) => handleField("accessToken", e.target.value)}
-                  placeholder="SHEETLENS_ACCESS_TOKEN"
-                  className="mt-0.5 w-full rounded border border-stone-300 px-2 py-1 text-xs"
-                />
-              </label>
-            )}
-
-            <div className="flex items-center justify-between gap-1.5 pt-1">
-              <button
-                type="button"
-                onClick={handleTest}
-                className="flex-1 rounded bg-stone-900 px-2 py-1 text-[11px] font-medium text-white hover:bg-stone-700"
-              >
-                Test Connection
-              </button>
-              <button
-                type="button"
-                onClick={handleClearKey}
-                className="rounded border border-stone-300 px-2 py-1 text-[11px] text-stone-600 hover:bg-stone-100"
-              >
-                Clear Key
-              </button>
-            </div>
-
-            {testState.msg && (
-              <p
-                className={`text-[11px] ${
-                  testState.status === "ok"
-                    ? "text-emerald-700"
-                    : testState.status === "err"
-                      ? "text-rose-700"
-                      : "text-stone-500"
-                }`}
-              >
-                {testState.msg}
-              </p>
-            )}
-          </div>
-        )}
 
         {health && (
           <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
@@ -306,6 +304,9 @@ export function ThreadSidebar({
             </span>
             <span className="rounded bg-stone-200 px-1.5 py-0.5 text-stone-700">
               CJK: {health.cjkFonts.available ? "OK" : "Fallback"}
+            </span>
+            <span className="rounded bg-stone-200 px-1.5 py-0.5 text-stone-700">
+              Key: {settings.storageMode}
             </span>
           </div>
         )}

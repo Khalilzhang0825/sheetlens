@@ -6,6 +6,8 @@ import {
   ERROR_CODES,
   type AddWorkbookData,
   type AddWorkbookParams,
+  type DeliverableGridData,
+  type DeliverableGridParams,
   type ListWorkbooksData,
   type PingData,
   type PromoteWorkbookData,
@@ -560,6 +562,18 @@ export class WorkerSupervisor {
     options?: WorkerCallOptions,
   ): Promise<ToolEnvelope<ViewportSliceData>> {
     return this.call<ViewportSliceData>("_viewport_slice", params, undefined, options);
+  }
+
+  async deliverableGrid(
+    params: DeliverableGridParams,
+    options?: WorkerCallOptions,
+  ): Promise<ToolEnvelope<DeliverableGridData>> {
+    return this.call<DeliverableGridData>(
+      "_deliverable_grid",
+      params as unknown as Record<string, unknown>,
+      undefined,
+      options,
+    );
   }
 
   async addWorkbook(
