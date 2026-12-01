@@ -21,7 +21,7 @@ def _all_keys(obj) -> set[str]:
     return keys
 
 
-def test_catalogue_covers_seven_primitives_and_internal_rpcs():
+def test_catalogue_covers_primitives_and_internal_rpcs():
     assert c.PRIMITIVE_TOOLS == (
         "inspect_workbook",
         "search_workbook",
@@ -29,11 +29,66 @@ def test_catalogue_covers_seven_primitives_and_internal_rpcs():
         "normalize_region",
         "query_canonical",
         "export_deliverable",
+        "transform_workbook",
         "request_clarification",
     )
     assert set(c.INTERNAL_RPCS) == {"_viewport_slice", "_ping"}
     for name in (*c.PRIMITIVE_TOOLS, *c.INTERNAL_RPCS):
         assert name in c.REQUEST_MODELS and name in c.RESPONSE_DATA_MODELS
+
+
+def test_transform_workbook_contracts_validate_strictly():
+    p = c.TransformWorkbookParams(
+        output_filename="q3_summary.xlsx",
+        write_mode="copy_augment",
+        base_workbook_id="wb_01",
+        python_script="import openpyxl\nwb = openpyxl.Workbook()\nwb.save(OUTPUT_PATH)\n",
+        source_workbook_ids=["wb_01"],
+        expected_checks=[
+            {"name": "total_revenue", "sheet": "Summary", "cell": "B10", "sql": "SELECT SUM(revenue) FROM sales"}
+        ],
+        description="Q3 revenue summary with formulas",
+    )
+    assert p.write_mode == "copy_augment"
+    assert p.expected_checks and p.expected_checks[0].tolerance == 1e-2
+
+    with pytest.raises(ValidationError):
+        c.TransformWorkbookParams(
+            output_filename="bad.xlsx",
+            write_mode="in_place_mutate",  # type: ignore[arg-type]
+            python_script="pass",
+            description="bad mode",
+        )
+
+    with pytest.raises(ValidationError):
+        c.TransformExpectedCheck(name="empty_check", sheet="S", cell="A1")
+
+    d = c.TransformWorkbookData(
+        deliverable_path="/tmp/deliverables/q3_summary.xlsx",
+        artifact_path="/tmp/deliverables/q3_summary.xlsx",
+        filename="q3_summary.xlsx",
+        description="Q3 revenue summary",
+        write_mode_requested="copy_augment",
+        write_mode_applied="copy_augment",
+        base_workbook_id="wb_01",
+        source_workbook_ids=["wb_01"],
+        exported_tables=["sales"],
+        post_write_gate={
+            "status": "WARN",
+            "checks": [],
+            "failures": [],
+            "warnings": [],
+            "formula_cells_count": 3,
+            "formula_errors_count": 0,
+            "recalc_engine": "none",
+        },
+        recalc_status="static_only_uncached",
+        workbook_diff={"status": "stub", "summary": "stub"},
+        complex_object_disclosure=None,
+        source_unmodified=True,
+    )
+    assert d.recalc_status == "static_only_uncached"
+    assert d.source_unmodified is True
 
 
 def test_envelope_shape_and_defaults():

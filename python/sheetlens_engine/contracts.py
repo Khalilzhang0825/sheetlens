@@ -56,7 +56,10 @@ VerificationBasis = Literal["reconciled", "mismatch", "no_source_checksum"]
 ProvenanceGranularity = Literal["row_exact", "group_compressed", "query_scoped"]
 WorkbookFormat = Literal["xlsx", "csv"]
 WorkbookSourceKind = Literal["uploaded", "promoted_derived"]
-RecalcStatus = Literal["recalculated_verified", "static_only_uncached", "not_applicable"]
+RecalcStatus = Literal["recalculated_verified", "static_only_uncached", "no_formulas", "not_applicable"]
+TransformRecalcStatus = Literal["recalculated_verified", "static_only_uncached", "no_formulas"]
+WriteMode = Literal["copy_augment", "clean_rebuild"]
+PostWriteGateStatus = Literal["PASS", "WARN", "FAIL"]
 SheetState = Literal["visible", "hidden", "veryHidden"]
 ColumnInferredType = Literal["integer", "float", "string", "id_code", "date", "datetime", "time", "boolean", "empty"]
 AmbiguityType = Literal["metric_caliber", "unit_conflict", "reconciliation_mismatch", "hidden_rows", "scope"]
@@ -83,6 +86,7 @@ TRAP_WHERE_GHOST_GROUP = "TRAP_WHERE_GHOST_GROUP"
 
 # Non-gate notices (e.g. clamped caps) use kind="notice".
 NOTICE_CAP_CLAMPED = "NOTICE_CAP_CLAMPED"
+GATE_POST_WRITE_XLSX = "G_POST_WRITE_XLSX"
 
 # Hard caps.
 PEEK_DEFAULT_ROWS = 25
@@ -122,6 +126,12 @@ class ErrorCode:
     QUERY_TIMEOUT = "QUERY_TIMEOUT"
     FORMULA_ERROR = "FORMULA_ERROR"
     UNCACHED_FORMULA = "UNCACHED_FORMULA"
+    SANDBOX_VIOLATION = "SANDBOX_VIOLATION"
+    SANDBOX_TIMEOUT = "SANDBOX_TIMEOUT"
+    SANDBOX_MEMORY_LIMIT = "SANDBOX_MEMORY_LIMIT"
+    SANDBOX_SCRIPT_ERROR = "SANDBOX_SCRIPT_ERROR"
+    POST_WRITE_GATE_FAILED = "POST_WRITE_GATE_FAILED"
+    WRITE_RETRY_CAP_EXCEEDED = "WRITE_RETRY_CAP_EXCEEDED"
 
 
 # ---------------------------------------------------------------------------
@@ -607,6 +617,108 @@ class ExportDeliverableData(StrictModel):
 
 
 # ---------------------------------------------------------------------------
+# 6b. transform_workbook (isolated-subprocess guarded Excel writer)
+# ---------------------------------------------------------------------------
+
+
+class TransformExpectedCheck(StrictModel):
+    name: str = Field(min_length=1)
+    sheet: str = Field(min_length=1)
+    cell: str = Field(min_length=1, description="A1 cell coordinate in the Derived Workbook")
+    expected_value: float | int | str | None = None
+    sql: str | None = Field(
+        default=None,
+        description="Optional read-only DuckDB SQL returning a single scalar checksum to compare against sheet!cell",
+    )
+    tolerance: float = Field(default=1e-2, ge=0.0)
+
+    @model_validator(mode="after")
+    def _value_or_sql(self) -> "TransformExpectedCheck":
+        if self.expected_value is None and not (self.sql and self.sql.strip()):
+            raise ValueError("TransformExpectedCheck requires either expected_value or sql")
+        return self
+
+
+class TransformWorkbookParams(StrictModel):
+    output_filename: str = Field(min_length=1, description="Target .xlsx filename under session deliverables/")
+    write_mode: WriteMode = Field(
+        default="clean_rebuild",
+        description="'copy_augment' copies base_workbook_id when has_complex_objects is all false; 'clean_rebuild' builds a fresh workbook",
+    )
+    base_workbook_id: str | None = Field(
+        default=None,
+        description="Optional source workbook_id to copy when write_mode='copy_augment' (defaults to wb_01)",
+    )
+    python_script: str = Field(
+        min_length=1,
+        description="Python transformation script executed inside an isolated short-lived child subprocess",
+    )
+    source_workbook_ids: list[str] | None = Field(
+        default=None,
+        description="Optional workbook_ids exposed read-only to the script (defaults to loaded workspace workbooks)",
+    )
+    source_table_ids: list[str] | None = Field(
+        default=None,
+        description="Optional Canonical Table IDs exported to read-only Parquet staging files (defaults to all allowed tables)",
+    )
+    expected_checks: list[TransformExpectedCheck] | None = Field(
+        default=None,
+        description="Optional DuckDB checksum or literal cell assertions verified by Post-Write Gate",
+    )
+    description: str = Field(min_length=1, description="Concise business description of the Derived Workbook")
+
+
+class PostWriteCheckItem(StrictModel):
+    check_id: str
+    status: PostWriteGateStatus
+    message: str
+    sheet: str | None = None
+    cells: list[str] = Field(default_factory=list)
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class PostWriteGateResult(StrictModel):
+    status: PostWriteGateStatus
+    checks: list[PostWriteCheckItem] = Field(default_factory=list)
+    failures: list[PostWriteCheckItem] = Field(default_factory=list)
+    warnings: list[PostWriteCheckItem] = Field(default_factory=list)
+    formula_cells_count: int = 0
+    formula_errors_count: int = 0
+    recalc_engine: Literal["libreoffice", "none"] = "none"
+
+
+class WorkbookDiffStub(StrictModel):
+    status: Literal["stub", "computed"] = "stub"
+    base_workbook_id: str | None = None
+    source_workbook_ids: list[str] = Field(default_factory=list)
+    sheets_added: list[str] = Field(default_factory=list)
+    sheets_removed: list[str] = Field(default_factory=list)
+    sheets_retained: list[str] = Field(default_factory=list)
+    output_sheet_rows: dict[str, int] = Field(default_factory=dict)
+    formula_cells_count: int = 0
+    summary: str = ""
+
+
+class TransformWorkbookData(StrictModel):
+    deliverable_path: str | None = None
+    artifact_path: str | None = None
+    filename: str
+    description: str
+    write_mode_requested: WriteMode
+    write_mode_applied: WriteMode
+    base_workbook_id: str | None = None
+    source_workbook_ids: list[str] = Field(default_factory=list)
+    exported_tables: list[str] = Field(default_factory=list)
+    post_write_gate: PostWriteGateResult
+    recalc_status: TransformRecalcStatus
+    workbook_diff: WorkbookDiffStub
+    complex_object_disclosure: str | None = None
+    source_unmodified: bool = True
+    stdout: str = ""
+    stderr: str = ""
+
+
+# ---------------------------------------------------------------------------
 # 7. request_clarification (executed by TS ClarificationHandler, never Python)
 # ---------------------------------------------------------------------------
 
@@ -862,6 +974,7 @@ PRIMITIVE_TOOLS: tuple[str, ...] = (
     "normalize_region",
     "query_canonical",
     "export_deliverable",
+    "transform_workbook",
     "request_clarification",
 )
 INTERNAL_RPCS: tuple[str, ...] = ("_viewport_slice", "_ping")
@@ -875,6 +988,7 @@ REQUEST_MODELS: dict[str, type[StrictModel]] = {
     "normalize_region": NormalizeRegionParams,
     "query_canonical": QueryCanonicalParams,
     "export_deliverable": ExportDeliverableParams,
+    "transform_workbook": TransformWorkbookParams,
     "request_clarification": RequestClarificationParams,
     "_viewport_slice": ViewportSliceParams,
     "_ping": PingParams,
@@ -888,6 +1002,7 @@ RESPONSE_DATA_MODELS: dict[str, type[StrictModel]] = {
     "normalize_region": NormalizeRegionData,
     "query_canonical": QueryCanonicalData,
     "export_deliverable": ExportDeliverableData,
+    "transform_workbook": TransformWorkbookData,
     "request_clarification": RequestClarificationData,
     "_viewport_slice": ViewportSliceData,
     "_ping": PingData,

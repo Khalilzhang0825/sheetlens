@@ -101,5 +101,39 @@ describe("Frozen contracts & schema parity with Ticket 01", () => {
         },
       }),
     ).toThrow();
+
+    // transform_workbook argument validation
+    const transformTool = {
+      name: "transform_workbook",
+      description: "transform",
+      parameters: TOOL_CONTRACT_SCHEMAS.transform_workbook.parameters,
+    };
+    const validTransform = validateToolArguments(transformTool, {
+      type: "toolCall",
+      id: "tc_4",
+      name: "transform_workbook",
+      arguments: {
+        output_filename: "derived.xlsx",
+        write_mode: "copy_augment",
+        base_workbook_id: "wb_01",
+        python_script: "import openpyxl\n",
+        description: "Add subtotal formulas",
+      },
+    });
+    expect(validTransform.write_mode).toBe("copy_augment");
+
+    expect(() =>
+      validateToolArguments(transformTool, {
+        type: "toolCall",
+        id: "tc_5",
+        name: "transform_workbook",
+        arguments: {
+          output_filename: "derived.xlsx",
+          write_mode: "overwrite_source",
+          python_script: "pass",
+          description: "invalid write mode",
+        },
+      }),
+    ).toThrow();
   });
 });
