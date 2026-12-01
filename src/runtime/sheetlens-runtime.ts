@@ -326,7 +326,7 @@ export class SheetLensRuntime {
   readonly enableMemory: boolean;
   readonly enablePlaybooks: boolean;
   readonly playbookRegistry: PlaybookRegistry;
-  readonly effectiveThinkingLevel: ThinkingLevel;
+  effectiveThinkingLevel: ThinkingLevel;
   readonly ledger: SessionLedger;
   readonly supervisor: WorkerSupervisor;
   readonly clarificationHandler: ClarificationHandler;
@@ -341,12 +341,14 @@ export class SheetLensRuntime {
   private readonly autoCompactRatio: number;
   private readonly thrashingRatio: number;
   private readonly verify: boolean;
-  private readonly verifyPolicy: SheetLensVerifyPolicy;
+  private verifyPolicy: SheetLensVerifyPolicy;
   private readonly maxCriticRetries: number;
-  private readonly primaryModel: Model<Api>;
-  private readonly primaryStreamFn: StreamFn;
-  private readonly criticModel: Model<Api>;
-  private readonly criticStreamFn: StreamFn;
+  private primaryModel: Model<Api>;
+  private primaryStreamFn: StreamFn;
+  private criticModel: Model<Api>;
+  private criticStreamFn: StreamFn;
+  private reportModel?: Model<Api>;
+  private reportStreamFn?: StreamFn;
   private readonly criticMaxSteps: number;
   private readonly criticSystemPrompt?: string;
   private readonly getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
@@ -581,6 +583,67 @@ export class SheetLensRuntime {
 
   get currentTurnCount(): number {
     return this.turnCount;
+  }
+
+  get activeReportModel(): Model<Api> {
+    return this.reportModel ?? this.primaryModel;
+  }
+
+  get activeReportStreamFn(): StreamFn {
+    return this.reportStreamFn ?? this.primaryStreamFn;
+  }
+
+  /**
+   * Applies per-request BYOK model, streamFn, reasoning effort, verify policy, and optional
+   * dedicated Report Designer model override in-memory without mutating process.env or disk.
+   */
+  configureModelAndStream(opts: {
+    model?: Model<Api>;
+    streamFn?: StreamFn;
+    criticModel?: Model<Api>;
+    criticStreamFn?: StreamFn;
+    reportModel?: Model<Api>;
+    reportStreamFn?: StreamFn;
+    thinkingLevel?: ThinkingLevelOption;
+    verifyPolicy?: SheetLensVerifyPolicy;
+  }): void {
+    if (opts.model) {
+      this.primaryModel = opts.model;
+      this.agent.state.model = opts.model;
+      if (!opts.criticModel) {
+        this.criticModel = opts.model;
+      }
+    }
+    if (opts.streamFn) {
+      this.primaryStreamFn = opts.streamFn;
+      this.agent.streamFunction = opts.streamFn;
+      if (!opts.criticStreamFn) {
+        this.criticStreamFn = opts.streamFn;
+      }
+    }
+    if (opts.criticModel) {
+      this.criticModel = opts.criticModel;
+    }
+    if (opts.criticStreamFn) {
+      this.criticStreamFn = opts.criticStreamFn;
+    }
+    if (opts.reportModel !== undefined) {
+      this.reportModel = opts.reportModel;
+    }
+    if (opts.reportStreamFn !== undefined) {
+      this.reportStreamFn = opts.reportStreamFn;
+    }
+    if (opts.thinkingLevel !== undefined) {
+      this.effectiveThinkingLevel = resolveEffectiveThinkingLevel(
+        opts.thinkingLevel,
+        this.primaryModel,
+        this.mode,
+      );
+      this.agent.state.thinkingLevel = this.effectiveThinkingLevel;
+    }
+    if (opts.verifyPolicy !== undefined) {
+      this.verifyPolicy = opts.verifyPolicy;
+    }
   }
 
   abort(): void {

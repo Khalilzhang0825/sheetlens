@@ -10,9 +10,11 @@ import {
   type CriticVerdictRecord,
   type InspectWorkbookData,
   type PlanSnapshot,
+  type RecalcStatus,
   type SheetMap,
   type ToolEnvelope,
   type ViewportSliceData,
+  type WorkbookEntryInfo,
 } from "../contracts.js";
 import { resolveCliModelAndStream } from "../cli/model-resolver.js";
 import {
@@ -29,16 +31,26 @@ import {
   type PresenterLocale,
 } from "../runtime/presenter.js";
 import {
+  redactSecrets,
+  resolveByokSessionModels,
+  type ByokModelConfig,
+  type ByokSessionConfig,
+} from "../runtime/provider-resolver.js";
+import {
   SessionStore,
   type LoadedSessionBundle,
   type SessionStatus,
 } from "../runtime/session-store.js";
 import {
+  createPlaceholderModel,
   SheetLensRuntime,
   type SheetLensRunResult,
   type SheetLensRuntimeOptions,
+  type SheetLensVerifyPolicy,
   type ThinkingLevelOption,
 } from "../runtime/sheetlens-runtime.js";
+import { SsrfBlockedError, validateAndResolveSafeUrl } from "../runtime/ssrf-guard.js";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import {
   appendAgentEventToTrace,
   extractEnvelopeFromToolResult,
@@ -48,6 +60,13 @@ import {
 } from "./trace-replay.js";
 
 export const DEFAULT_WEB_MAX_TURNS = 28;
+export const DEFAULT_MAX_UPLOAD_BYTES = 30 * 1024 * 1024; // 30 MB per file
+export const DEFAULT_SESSION_TTL_MS = 60 * 60 * 1000; // 60 minutes idle TTL
+
+export interface UploadedWorkbookFile {
+  filename: string;
+  content: Buffer;
+}
 
 export type WebSessionStatus =
   | "running"
@@ -108,17 +127,21 @@ export interface WebSessionSummary {
 export interface WebSession {
   readonly sessionId: string;
   readonly sessionDir: string;
-  readonly workbookPath: string;
-  readonly workbookName: string;
+  workbookPath: string;
+  workbookName: string;
   title: string;
   question: string;
   verify: boolean;
+  verifyPolicy: SheetLensVerifyPolicy;
   locale: PresenterLocale;
   thinkingState: WebThinkingState;
   userTurnCount: number;
+  hasRunInitialTurn: boolean;
+  lastActiveAt: number;
   status: WebSessionStatus;
   aborted: boolean;
   attachedExternal: boolean;
+  workbooks: WorkbookEntryInfo[];
   sheets: string[];
   sheetMaps: SheetMap[];
   readonly runtime: SheetLensRuntime;
@@ -145,22 +168,48 @@ export interface WebSessionManagerOptions {
   thinkingLevel?: ThinkingLevelOption;
   locale?: PresenterLocale | string;
   clarificationTimeoutMs?: number;
+  maxUploadBytes?: number;
+  sessionTtlMs?: number;
+  allowPrivateBaseUrl?: boolean;
   supervisorOptions?: SheetLensRuntimeOptions["supervisorOptions"];
 }
 
 export interface CreateWebSessionParams {
-  filename: string;
-  content: Buffer;
-  question: string;
+  filename?: string;
+  content?: Buffer;
+  files?: UploadedWorkbookFile[];
+  question?: string;
+  title?: string;
   verify?: boolean;
+  verifyPolicy?: SheetLensVerifyPolicy;
   thinkingLevel?: ThinkingLevelOption;
   locale?: PresenterLocale | string;
+  byok?: ByokSessionConfig;
 }
 
 export interface SendWebSessionMessageParams {
   prompt: string;
   verify?: boolean;
+  verifyPolicy?: SheetLensVerifyPolicy | "off";
   locale?: PresenterLocale | string;
+}
+
+export interface SendWebSessionChatParams extends SendWebSessionMessageParams {
+  provider?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  modelId?: string;
+  reasoningEffort?: ThinkingLevelOption;
+  reportModel?: ByokModelConfig;
+  preloadPlaybooks?: string[];
+  byok?: ByokSessionConfig;
+}
+
+export interface PromoteWorkbookRequestParams {
+  artifact_path: string;
+  filename?: string;
+  recalc_status?: RecalcStatus;
+  allow_uncached_formulas?: boolean;
 }
 
 export interface AttachRuntimeSessionMeta {
@@ -182,15 +231,77 @@ function sanitizeWorkbookFilename(filename: string): string {
   return safe;
 }
 
+function writeImmutableSourceFile(sourceDir: string, filename: string, content: Buffer): {
+  safeName: string;
+  destPath: string;
+} {
+  const safeName = sanitizeWorkbookFilename(filename);
+  let candidate = path.join(sourceDir, safeName);
+  if (fs.existsSync(candidate)) {
+    const ext = path.extname(safeName);
+    const stem = safeName.slice(0, safeName.length - ext.length);
+    candidate = path.join(sourceDir, `${stem}_${crypto.randomUUID().slice(0, 6)}${ext}`);
+  }
+  fs.writeFileSync(candidate, content);
+  try {
+    fs.chmodSync(candidate, 0o444);
+  } catch (err) {
+    console.warn(`[SheetLens] Could not mark source workbook read-only:`, err instanceof Error ? err.message : String(err));
+  }
+  return { safeName, destPath: candidate };
+}
+
+function createUnconfiguredByokStreamFn(): StreamFn {
+  return (model) => {
+    const stream = createAssistantMessageEventStream();
+    queueMicrotask(() => {
+      stream.push({
+        type: "error",
+        reason: "error",
+        error: {
+          role: "assistant",
+          content: [],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: "error",
+          errorMessage:
+            "No LLM provider configured. Supply BYOK settings (provider, modelId, apiKey) in /api/sessions/:id/chat or configure server environment credentials.",
+          timestamp: Date.now(),
+        },
+      });
+      stream.end();
+    });
+    return stream;
+  };
+}
+
 export class WebSessionManager {
   readonly sessionsDir: string;
   readonly sessionStore: SessionStore;
+  readonly maxUploadBytes: number;
+  readonly sessionTtlMs: number;
+  readonly allowPrivateBaseUrl?: boolean;
   private readonly ownsSessionsDir: boolean;
   private readonly options: WebSessionManagerOptions;
   private readonly sessions = new Map<string, WebSession>();
 
   constructor(options: WebSessionManagerOptions = {}) {
     this.options = options;
+    const envMaxMb = Number(process.env.SHEETLENS_MAX_UPLOAD_MB);
+    this.maxUploadBytes =
+      options.maxUploadBytes ??
+      (Number.isFinite(envMaxMb) && envMaxMb > 0 ? envMaxMb * 1024 * 1024 : DEFAULT_MAX_UPLOAD_BYTES);
+    this.sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
+    this.allowPrivateBaseUrl = options.allowPrivateBaseUrl;
     if (options.sessionsDir) {
       this.sessionsDir = path.resolve(options.sessionsDir);
       fs.mkdirSync(this.sessionsDir, { recursive: true });
@@ -265,16 +376,28 @@ export class WebSessionManager {
     );
   }
 
-  private async resolveModelAndStream(): Promise<{ model?: Model<Api>; streamFn: StreamFn }> {
+  private async resolveModelAndStream(options?: {
+    allowUnconfigured?: boolean;
+  }): Promise<{ model?: Model<Api>; streamFn: StreamFn }> {
     let model = this.options.model;
     let streamFn = this.options.streamFn;
     if (!streamFn) {
-      const resolved = await resolveCliModelAndStream({
-        provider: this.options.provider,
-        model: this.options.modelId,
-      });
-      model = model ?? resolved.model;
-      streamFn = resolved.streamFn;
+      try {
+        const resolved = await resolveCliModelAndStream({
+          provider: this.options.provider,
+          model: this.options.modelId,
+        });
+        model = model ?? resolved.model;
+        streamFn = resolved.streamFn;
+      } catch (err) {
+        if (options?.allowUnconfigured) {
+          return {
+            model: model ?? createPlaceholderModel(),
+            streamFn: createUnconfiguredByokStreamFn(),
+          };
+        }
+        throw err;
+      }
     }
     return { model, streamFn };
   }
@@ -290,10 +413,13 @@ export class WebSessionManager {
       title: string;
       question: string;
       verify: boolean;
+      verifyPolicy?: SheetLensVerifyPolicy;
       locale: PresenterLocale;
       userTurnCount: number;
+      hasRunInitialTurn?: boolean;
       status: WebSessionStatus;
       attachedExternal: boolean;
+      workbooks?: WorkbookEntryInfo[];
       sheets: string[];
       sheetMaps: SheetMap[];
       result?: SheetLensRunResult;
@@ -338,6 +464,7 @@ export class WebSessionManager {
       title: initial.title,
       question: initial.question,
       verify: initial.verify,
+      verifyPolicy: initial.verifyPolicy ?? "smart",
       locale: initial.locale,
       thinkingState: {
         level: runtime.effectiveThinkingLevel,
@@ -346,9 +473,12 @@ export class WebSessionManager {
         fullThinking: "",
       },
       userTurnCount: initial.userTurnCount,
+      hasRunInitialTurn: initial.hasRunInitialTurn ?? initial.userTurnCount > 0,
+      lastActiveAt: Date.now(),
       status: initial.status,
       aborted: false,
       attachedExternal: initial.attachedExternal,
+      workbooks: initial.workbooks ?? runtime.ledger.listWorkbooks(),
       sheets: initial.sheets,
       sheetMaps: initial.sheetMaps,
       runtime,
@@ -514,10 +644,15 @@ export class WebSessionManager {
     prompt: string,
     mode: "initial" | "followup",
     verify: boolean,
+    verifyPolicy?: SheetLensVerifyPolicy,
+    secretsToRedact: ReadonlyArray<string | undefined> = [],
   ): void {
     session.status = "running";
     session.aborted = false;
     session.error = undefined;
+    session.lastActiveAt = Date.now();
+    session.hasRunInitialTurn = true;
+    const effectivePolicy = verifyPolicy ?? session.verifyPolicy ?? "smart";
 
     session.emitEvent("user_message", {
       turnIndex: session.userTurnCount,
@@ -528,10 +663,11 @@ export class WebSessionManager {
       try {
         const result =
           mode === "initial"
-            ? await session.runtime.run(prompt, { verify })
-            : await session.runtime.runFollowUp(prompt, { verify });
+            ? await session.runtime.run(prompt, { verify, verifyPolicy: effectivePolicy })
+            : await session.runtime.runFollowUp(prompt, { verify, verifyPolicy: effectivePolicy });
 
         session.result = result;
+        session.lastActiveAt = Date.now();
         if (session.aborted) {
           session.status = "completed";
           return;
@@ -541,9 +677,13 @@ export class WebSessionManager {
           session.sheetMaps = session.runtime.ledger.workbookMeta.sheets;
           session.sheets = session.sheetMaps.map((s) => s.name);
         }
+        const ledgerWorkbooks = session.runtime.ledger.listWorkbooks();
+        if (ledgerWorkbooks.length > 0) {
+          session.workbooks = ledgerWorkbooks;
+        }
 
         if (result.stoppedReason === "error") {
-          const errMsg = result.errorMessage || "Model stream error";
+          const errMsg = redactSecrets(result.errorMessage || "Model stream error", secretsToRedact);
           session.error = errMsg;
           session.status = "error";
           session.emitEvent("session_error", {
@@ -576,6 +716,7 @@ export class WebSessionManager {
           maxTurns: result.maxTurns,
           auditTrailer: result.auditTrailer,
           deliverables,
+          workbooks: session.workbooks,
           usage,
         });
 
@@ -591,14 +732,16 @@ export class WebSessionManager {
           maxTurns: result.maxTurns,
           auditTrailer: result.auditTrailer,
           deliverables,
+          workbooks: session.workbooks,
           usage,
         });
       } catch (err) {
+        session.lastActiveAt = Date.now();
         if (session.aborted) {
           session.status = "completed";
           return;
         }
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = redactSecrets(err instanceof Error ? err.message : String(err), secretsToRedact);
         session.error = msg;
         session.status = "error";
         session.emitEvent("session_error", {
@@ -610,14 +753,78 @@ export class WebSessionManager {
     })();
   }
 
-  async createSession(params: CreateWebSessionParams): Promise<{
+  async createSession(params: CreateWebSessionParams = {}): Promise<{
     sessionId: string;
     status: WebSessionStatus;
     workbookName: string;
+    workbooks: WorkbookEntryInfo[];
     sheets: string[];
     sheetMaps: SheetMap[];
     locale: PresenterLocale;
   }> {
+    const incomingFiles: UploadedWorkbookFile[] = [];
+    if (params.content && params.content.length > 0) {
+      incomingFiles.push({
+        filename: params.filename || "workbook.xlsx",
+        content: params.content,
+      });
+    }
+    if (Array.isArray(params.files)) {
+      for (const f of params.files) {
+        if (f && f.content && f.content.length > 0) {
+          incomingFiles.push(f);
+        }
+      }
+    }
+
+    for (const f of incomingFiles) {
+      if (f.content.length > this.maxUploadBytes) {
+        throw new Error(
+          `Uploaded file '${f.filename}' (${f.content.length} bytes) exceeds limit of ${this.maxUploadBytes} bytes`,
+        );
+      }
+    }
+
+    const question = (params.question ?? "").trim();
+
+    let model: Model<Api> | undefined;
+    let streamFn: StreamFn;
+    let reportModel: Model<Api> | undefined;
+    let reportStreamFn: StreamFn | undefined;
+    const secretsToRedact: Array<string | undefined> = [];
+
+    if (params.byok && params.byok.modelId?.trim()) {
+      const resolvedByok = resolveByokSessionModels(params.byok, {
+        ssrfOptions: {
+          ...(this.allowPrivateBaseUrl !== undefined
+            ? { allowPrivateBaseUrl: this.allowPrivateBaseUrl }
+            : {}),
+        },
+      });
+      // Validate baseUrl upfront against SSRF guard
+      await validateAndResolveSafeUrl(resolvedByok.primary.model.baseUrl, {
+        ...(this.allowPrivateBaseUrl !== undefined
+          ? { allowPrivateBaseUrl: this.allowPrivateBaseUrl }
+          : {}),
+      });
+      if (resolvedByok.hasDedicatedReportModel) {
+        await validateAndResolveSafeUrl(resolvedByok.report.model.baseUrl, {
+          ...(this.allowPrivateBaseUrl !== undefined
+            ? { allowPrivateBaseUrl: this.allowPrivateBaseUrl }
+            : {}),
+        });
+      }
+      model = resolvedByok.primary.model;
+      streamFn = resolvedByok.primary.streamFn;
+      reportModel = resolvedByok.report.model;
+      reportStreamFn = resolvedByok.report.streamFn;
+      secretsToRedact.push(params.byok.apiKey, params.byok.reportModel?.apiKey);
+    } else {
+      const resolved = await this.resolveModelAndStream({ allowUnconfigured: !question });
+      model = resolved.model;
+      streamFn = resolved.streamFn;
+    }
+
     const sessionId = crypto.randomUUID();
     const sessionDir = this.sessionStore.ensureSessionDir(sessionId);
     const sourceDir = path.join(sessionDir, "source");
@@ -625,13 +832,20 @@ export class WebSessionManager {
     fs.mkdirSync(sourceDir, { recursive: true });
     fs.mkdirSync(deliverablesDir, { recursive: true });
 
-    const workbookName = sanitizeWorkbookFilename(params.filename);
-    const workbookPath = path.join(sourceDir, workbookName);
-    fs.writeFileSync(workbookPath, params.content);
+    const writtenFiles = incomingFiles.map((f) =>
+      writeImmutableSourceFile(sourceDir, f.filename, f.content),
+    );
+    const primaryFile = writtenFiles[0];
+    const workbookName = primaryFile?.safeName ?? "";
+    const workbookPath = primaryFile?.destPath ?? "";
+    const additionalWorkbooks = writtenFiles.slice(1).map((f) => ({
+      path: f.destPath,
+      filename: f.safeName,
+    }));
 
-    const { model, streamFn } = await this.resolveModelAndStream();
     const locale = normalizeLocale(params.locale ?? this.options.locale);
     const verify = Boolean(params.verify);
+    const verifyPolicy: SheetLensVerifyPolicy = params.verifyPolicy ?? "smart";
     const thinkingLevel = params.thinkingLevel ?? this.options.thinkingLevel;
 
     let sessionRef: WebSession | undefined;
@@ -641,6 +855,7 @@ export class WebSessionManager {
       onPending: (deferred: ClarificationDeferred) => {
         if (sessionRef) {
           sessionRef.status = "clarification_pending";
+          sessionRef.lastActiveAt = Date.now();
           sessionRef.emitEvent("clarification_requested", {
             actor: "analyst",
             toolCallId: deferred.toolCallId,
@@ -658,7 +873,8 @@ export class WebSessionManager {
       sessionDir,
       sessionStore: this.sessionStore,
       persistSession: true,
-      workbookPath,
+      ...(workbookPath ? { workbookPath } : {}),
+      ...(additionalWorkbooks.length > 0 ? { additionalWorkbooks } : {}),
       model,
       streamFn,
       thinkingLevel,
@@ -667,51 +883,89 @@ export class WebSessionManager {
       clarificationHandler,
       maxTurns: this.options.maxTurns ?? DEFAULT_WEB_MAX_TURNS,
       verify,
-      verifyPolicy: "smart",
+      verifyPolicy,
       supervisorOptions: this.options.supervisorOptions,
       onCriticEvent: (ev) => {
         sessionRef?.handleAgentEvent("critic", ev);
       },
     });
 
-    // Pre-inspect workbook via supervisor to populate initial sheets for the Web UI without mutating ledger.exploreCallCount.
+    if (reportModel || reportStreamFn) {
+      runtime.configureModelAndStream({ reportModel, reportStreamFn });
+    }
+
+    // Pre-inspect & sync workbooks for the Web UI without mutating ledger.exploreCallCount.
     let sheets: string[] = [];
     let sheetMaps: SheetMap[] = [];
-    try {
-      const insp = await runtime.supervisor.call<InspectWorkbookData>("inspect_workbook", {});
-      if (insp.status === "ok" && Array.isArray(insp.data?.sheets)) {
-        sheetMaps = insp.data.sheets;
-        sheets = insp.data.sheets.map((s) => s.name);
+    let workbooks: WorkbookEntryInfo[] = [];
+    if (writtenFiles.length > 0) {
+      try {
+        await runtime.ensureWorkspaceWorkbooksSynced();
+        workbooks = runtime.ledger.listWorkbooks();
+        const insp = await runtime.supervisor.call<InspectWorkbookData>("inspect_workbook", {});
+        if (insp.status === "ok" && Array.isArray(insp.data?.sheets)) {
+          sheetMaps = insp.data.sheets;
+          sheets = insp.data.sheets.map((s) => s.name);
+        }
+      } catch (err) {
+        console.warn(
+          `[SheetLens] Pre-inspection skipped for session ${sessionId}:`,
+          err instanceof Error ? err.message : String(err),
+        );
       }
-    } catch (err) {
-      // Non-fatal if pre-inspection fails; the agent loop will surface any workbook error.
-      console.warn(`[SheetLens] Pre-inspection skipped for session ${sessionId}:`, err instanceof Error ? err.message : String(err));
     }
+
+    const title =
+      (params.title ?? "").trim().slice(0, 72) ||
+      question.slice(0, 72) ||
+      workbookName ||
+      `Workspace ${sessionId.slice(0, 8)}`;
 
     const session = this.wireSessionRuntime(runtime, clarificationHandler, {
       sessionId,
       sessionDir,
       workbookPath,
       workbookName,
-      title: params.question.trim().slice(0, 72) || workbookName,
-      question: params.question,
+      title,
+      question,
       verify,
+      verifyPolicy,
       locale,
-      userTurnCount: 1,
-      status: "running",
+      userTurnCount: question ? 1 : 0,
+      hasRunInitialTurn: Boolean(question),
+      status: question ? "running" : "completed",
       attachedExternal: false,
+      workbooks,
       sheets,
       sheetMaps,
     });
     sessionRef = session;
     this.sessions.set(sessionId, session);
 
-    this.launchTurnExecution(session, params.question, "initial", verify);
+    if (question) {
+      this.launchTurnExecution(session, question, "initial", verify, verifyPolicy, secretsToRedact);
+    } else {
+      const now = new Date().toISOString();
+      this.sessionStore.saveMeta({
+        sessionId,
+        createdAt: now,
+        updatedAt: now,
+        status: "completed",
+        title,
+        ...(workbookPath ? { workbookPath } : {}),
+        ...(workbookName ? { workbookName } : {}),
+        modelId: runtime.agent.state.model.id,
+        provider: runtime.agent.state.model.provider,
+        turnCount: 0,
+        verify,
+      });
+    }
 
     return {
       sessionId,
       status: session.status,
       workbookName,
+      workbooks,
       sheets,
       sheetMaps,
       locale,
@@ -856,7 +1110,7 @@ export class WebSessionManager {
       return undefined;
     }
 
-    const { model, streamFn } = await this.resolveModelAndStream();
+    const { model, streamFn } = await this.resolveModelAndStream({ allowUnconfigured: true });
     const locale = normalizeLocale(this.options.locale);
     const verify = bundle.meta?.verify ?? false;
     const workbookPath = bundle.meta?.workbookPath ?? "";
@@ -971,7 +1225,15 @@ export class WebSessionManager {
       session.locale = normalizeLocale(params.locale);
     }
 
-    this.launchTurnExecution(session, prompt, "followup", session.verify);
+    const effectiveVerifyPolicy: SheetLensVerifyPolicy | undefined =
+      params.verifyPolicy && params.verifyPolicy !== "off" ? params.verifyPolicy : undefined;
+    this.launchTurnExecution(
+      session,
+      prompt,
+      session.hasRunInitialTurn ? "followup" : "initial",
+      params.verifyPolicy === "off" ? false : session.verify,
+      effectiveVerifyPolicy,
+    );
 
     return {
       statusCode: 200,
@@ -981,6 +1243,415 @@ export class WebSessionManager {
         status: session.status,
         turnIndex: session.userTurnCount,
         verify: session.verify,
+      },
+    };
+  }
+
+  /**
+   * Appends one or more `.xlsx`/`.xlsm`/`.csv` workbooks into an active session's Workbook Workspace.
+   * Enforces per-file size limit (`maxUploadBytes`) and writes files read-only (`0o444`).
+   */
+  async addWorkbooks(
+    sessionId: string,
+    files: UploadedWorkbookFile[],
+  ): Promise<{ statusCode: number; body: Record<string, unknown> }> {
+    const session = await this.ensureActiveSession(sessionId);
+    if (!session) {
+      return {
+        statusCode: 404,
+        body: { error: "Session not found", code: "SESSION_NOT_FOUND" },
+      };
+    }
+
+    if (!Array.isArray(files) || files.length === 0) {
+      return {
+        statusCode: 400,
+        body: { error: "Missing uploaded workbook files", code: ERROR_CODES.INVALID_PARAMS },
+      };
+    }
+
+    for (const file of files) {
+      if (!file.content || file.content.length === 0) {
+        return {
+          statusCode: 400,
+          body: { error: `Uploaded file '${file.filename}' is empty`, code: ERROR_CODES.INVALID_PARAMS },
+        };
+      }
+      if (file.content.length > this.maxUploadBytes) {
+        return {
+          statusCode: 413,
+          body: {
+            error: `File '${file.filename}' (${file.content.length} bytes) exceeds max upload size of ${this.maxUploadBytes} bytes`,
+            code: "FILE_TOO_LARGE",
+            maxUploadBytes: this.maxUploadBytes,
+          },
+        };
+      }
+    }
+
+    const sourceDir = path.join(session.sessionDir, "source");
+    fs.mkdirSync(sourceDir, { recursive: true });
+    const added: WorkbookEntryInfo[] = [];
+
+    for (const file of files) {
+      const { safeName, destPath } = writeImmutableSourceFile(sourceDir, file.filename, file.content);
+      const env = await session.runtime.addWorkbook({
+        path: destPath,
+        filename: safeName,
+        max_upload_mb: Math.max(1, Math.ceil(this.maxUploadBytes / (1024 * 1024))),
+      });
+      if (env.status !== "ok" || !env.data?.workbook) {
+        const statusCode = env.error_code === "FILE_TOO_LARGE" ? 413 : 400;
+        return {
+          statusCode,
+          body: {
+            error: `Failed to register workbook '${safeName}': ${env.error_code ?? env.status}`,
+            code: env.error_code ?? ERROR_CODES.INTERNAL_ERROR,
+            envelope: env,
+          },
+        };
+      }
+      added.push(env.data.workbook);
+      session.workbooks = env.data.workbooks;
+      if (!session.workbookPath) {
+        session.workbookPath = destPath;
+        session.workbookName = safeName;
+      }
+    }
+
+    // Refresh initial sheets if none cached yet
+    if (session.sheets.length === 0 && session.workbooks.length > 0) {
+      try {
+        const insp = await session.runtime.supervisor.call<InspectWorkbookData>("inspect_workbook", {
+          workbook_id: session.workbooks[0].workbook_id,
+        });
+        if (insp.status === "ok" && Array.isArray(insp.data?.sheets)) {
+          session.sheetMaps = insp.data.sheets;
+          session.sheets = insp.data.sheets.map((s) => s.name);
+        }
+      } catch (err) {
+        console.warn(
+          `[SheetLens] Post-upload pre-inspection skipped for session ${sessionId}:`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    }
+
+    session.lastActiveAt = Date.now();
+    session.emitEvent("workbooks_updated", {
+      sessionId: session.sessionId,
+      added,
+      workbooks: session.workbooks,
+    });
+
+    return {
+      statusCode: 201,
+      body: {
+        ok: true,
+        sessionId: session.sessionId,
+        added,
+        workbooks: session.workbooks,
+        sheets: session.sheets,
+      },
+    };
+  }
+
+  async listSessionWorkbooks(
+    sessionId: string,
+  ): Promise<{ statusCode: number; body: Record<string, unknown> }> {
+    const session = await this.ensureActiveSession(sessionId);
+    if (!session) {
+      return {
+        statusCode: 404,
+        body: { error: "Session not found", code: "SESSION_NOT_FOUND" },
+      };
+    }
+    const workbooks = await session.runtime.listWorkbooks();
+    session.workbooks = workbooks;
+    session.lastActiveAt = Date.now();
+    return {
+      statusCode: 200,
+      body: {
+        sessionId: session.sessionId,
+        workbooks,
+      },
+    };
+  }
+
+  /**
+   * Promotes a Derived Workbook from `<sessionDir>/deliverables/` into the Workbook Workspace (`wb_N`).
+   * Guards `static_only_uncached` (returns 409 `soft_blocked`) unless `allow_uncached_formulas: true`.
+   */
+  async promoteWorkbook(
+    sessionId: string,
+    params: PromoteWorkbookRequestParams,
+  ): Promise<{ statusCode: number; body: Record<string, unknown> }> {
+    const session = await this.ensureActiveSession(sessionId);
+    if (!session) {
+      return {
+        statusCode: 404,
+        body: { error: "Session not found", code: "SESSION_NOT_FOUND" },
+      };
+    }
+    if (!params.artifact_path || !params.artifact_path.trim()) {
+      return {
+        statusCode: 400,
+        body: {
+          error: "Missing required 'artifact_path' (deliverable filename) to promote",
+          code: ERROR_CODES.INVALID_PARAMS,
+        },
+      };
+    }
+
+    const env = await session.runtime.promoteWorkbook({
+      artifact_path: params.artifact_path.trim(),
+      ...(params.filename ? { filename: params.filename } : {}),
+      ...(params.recalc_status ? { recalc_status: params.recalc_status } : {}),
+      ...(params.allow_uncached_formulas !== undefined
+        ? { allow_uncached_formulas: Boolean(params.allow_uncached_formulas) }
+        : {}),
+      max_upload_mb: Math.max(1, Math.ceil(this.maxUploadBytes / (1024 * 1024))),
+    });
+
+    session.lastActiveAt = Date.now();
+
+    if (env.status === "soft_blocked") {
+      return {
+        statusCode: 409,
+        body: {
+          ok: false,
+          status: "soft_blocked",
+          error_code: env.error_code ?? ERROR_CODES.UNCACHED_FORMULA,
+          ...(env.data ?? {}),
+          gates_and_traps: env.gates_and_traps,
+          next_actions: env.next_actions,
+        },
+      };
+    }
+
+    if (env.status !== "ok" || !env.data?.promoted) {
+      const code =
+        env.error_code === ERROR_CODES.WORKBOOK_NOT_FOUND
+          ? 404
+          : env.error_code === "FILE_TOO_LARGE"
+            ? 413
+            : 400;
+      return {
+        statusCode: code,
+        body: {
+          ok: false,
+          status: env.status,
+          error_code: env.error_code ?? ERROR_CODES.INTERNAL_ERROR,
+          data: env.data,
+          gates_and_traps: env.gates_and_traps,
+        },
+      };
+    }
+
+    session.workbooks = env.data.workbooks;
+    session.emitEvent("workbooks_updated", {
+      sessionId: session.sessionId,
+      promoted: env.data.workbook,
+      workbooks: session.workbooks,
+    });
+
+    return {
+      statusCode: 201,
+      body: {
+        ok: true,
+        status: "ok",
+        ...env.data,
+        gates_and_traps: env.gates_and_traps,
+      },
+    };
+  }
+
+  /**
+   * Executes a chat turn on a session with optional per-request BYOK configuration
+   * (`provider`, `apiKey`, `baseUrl`, `modelId`, `reasoningEffort`, `verifyPolicy`, `reportModel`).
+   * Enforces SSRF validation upfront and guarantees zero API key persistence/leakage.
+   */
+  async sendChatMessage(
+    sessionId: string,
+    params: SendWebSessionChatParams,
+  ): Promise<
+    | {
+        ok: true;
+        statusCode: number;
+        session: WebSession;
+        startSeq: number;
+        body: Record<string, unknown>;
+      }
+    | {
+        ok: false;
+        statusCode: number;
+        body: Record<string, unknown>;
+      }
+  > {
+    const prompt = (params.prompt ?? "").trim();
+    if (!prompt) {
+      return {
+        ok: false,
+        statusCode: 400,
+        body: {
+          error: "Missing chat prompt",
+          code: ERROR_CODES.INVALID_PARAMS,
+        },
+      };
+    }
+
+    const session = await this.ensureActiveSession(sessionId);
+    if (!session) {
+      return {
+        ok: false,
+        statusCode: 404,
+        body: { error: "Session not found", code: "SESSION_NOT_FOUND" },
+      };
+    }
+
+    if (session.status === "running" || session.status === "clarification_pending") {
+      return {
+        ok: false,
+        statusCode: 409,
+        body: {
+          error: "A turn is currently running or awaiting clarification for this session",
+          code: "SESSION_BUSY",
+        },
+      };
+    }
+
+    const byokConfig: ByokSessionConfig | undefined =
+      params.byok ??
+      (params.provider || params.modelId || params.baseUrl || params.apiKey || params.reportModel
+        ? {
+            provider: params.provider ?? "openai",
+            modelId: params.modelId ?? session.runtime.agent.state.model.id,
+            ...(params.apiKey ? { apiKey: params.apiKey } : {}),
+            ...(params.baseUrl ? { baseUrl: params.baseUrl } : {}),
+            ...(params.reportModel ? { reportModel: params.reportModel } : {}),
+          }
+        : undefined);
+
+    const secretsToRedact = [
+      byokConfig?.apiKey,
+      byokConfig?.reportModel?.apiKey,
+      params.apiKey,
+      params.reportModel?.apiKey,
+    ];
+
+    const runtimeVerifyPolicy: SheetLensVerifyPolicy | undefined =
+      params.verifyPolicy && params.verifyPolicy !== "off" ? params.verifyPolicy : undefined;
+
+    if (byokConfig) {
+      try {
+        const resolved = resolveByokSessionModels(byokConfig, {
+          ssrfOptions: {
+            ...(this.allowPrivateBaseUrl !== undefined
+              ? { allowPrivateBaseUrl: this.allowPrivateBaseUrl }
+              : {}),
+          },
+        });
+        await validateAndResolveSafeUrl(resolved.primary.model.baseUrl, {
+          ...(this.allowPrivateBaseUrl !== undefined
+            ? { allowPrivateBaseUrl: this.allowPrivateBaseUrl }
+            : {}),
+        });
+        if (resolved.hasDedicatedReportModel) {
+          await validateAndResolveSafeUrl(resolved.report.model.baseUrl, {
+            ...(this.allowPrivateBaseUrl !== undefined
+              ? { allowPrivateBaseUrl: this.allowPrivateBaseUrl }
+              : {}),
+          });
+        }
+        session.runtime.configureModelAndStream({
+          model: resolved.primary.model,
+          streamFn: resolved.primary.streamFn,
+          reportModel: resolved.report.model,
+          reportStreamFn: resolved.report.streamFn,
+          ...(params.reasoningEffort ? { thinkingLevel: params.reasoningEffort } : {}),
+          ...(runtimeVerifyPolicy ? { verifyPolicy: runtimeVerifyPolicy } : {}),
+        });
+      } catch (err) {
+        if (err instanceof SsrfBlockedError) {
+          return {
+            ok: false,
+            statusCode: err.code === "SSRF_INVALID_URL" ? 400 : 403,
+            body: {
+              error: redactSecrets(err.message, secretsToRedact),
+              code: err.code,
+            },
+          };
+        }
+        return {
+          ok: false,
+          statusCode: 400,
+          body: {
+            error: redactSecrets(err instanceof Error ? err.message : String(err), secretsToRedact),
+            code: ERROR_CODES.INVALID_PARAMS,
+          },
+        };
+      }
+    } else if (params.reasoningEffort || runtimeVerifyPolicy) {
+      session.runtime.configureModelAndStream({
+        ...(params.reasoningEffort ? { thinkingLevel: params.reasoningEffort } : {}),
+        ...(runtimeVerifyPolicy ? { verifyPolicy: runtimeVerifyPolicy } : {}),
+      });
+    }
+
+    if (Array.isArray(params.preloadPlaybooks)) {
+      for (const name of params.preloadPlaybooks) {
+        if (typeof name === "string" && name.trim()) {
+          session.runtime.preloadPlaybook(name.trim());
+        }
+      }
+    }
+
+    if (params.verifyPolicy !== undefined) {
+      if (params.verifyPolicy === "off") {
+        session.verify = false;
+      } else {
+        session.verifyPolicy = params.verifyPolicy;
+        if (params.verify === undefined) {
+          session.verify = true;
+        }
+      }
+    }
+    if (params.verify !== undefined) {
+      session.verify = Boolean(params.verify);
+    }
+    if (params.locale) {
+      session.locale = normalizeLocale(params.locale);
+    }
+
+    const startSeq = session.events.length;
+    const isInitial = !session.hasRunInitialTurn;
+    session.userTurnCount += 1;
+    session.question = prompt;
+    if (!session.title || session.title.startsWith("Workspace ")) {
+      session.title = prompt.slice(0, 72);
+    }
+
+    this.launchTurnExecution(
+      session,
+      prompt,
+      isInitial ? "initial" : "followup",
+      session.verify,
+      session.verifyPolicy,
+      secretsToRedact,
+    );
+
+    return {
+      ok: true,
+      statusCode: 200,
+      session,
+      startSeq,
+      body: {
+        ok: true,
+        sessionId: session.sessionId,
+        status: session.status,
+        turnIndex: session.userTurnCount,
+        verify: session.verify,
+        verifyPolicy: session.verifyPolicy,
       },
     };
   }
@@ -1350,6 +2021,96 @@ export class WebSessionManager {
     };
   }
 
+  /**
+   * Resolves a nested or flat artifact path strictly confined within `<sessionDir>/deliverables/`.
+   * Rejects `..`, backslashes, null bytes, and symlinks with HTTP 403.
+   */
+  resolveArtifactFile(
+    sessionId: string,
+    rawRelativePath: string,
+  ):
+    | { ok: true; filePath: string; filename: string; contentType: string }
+    | { ok: false; statusCode: number; error: string } {
+    const session = this.sessions.get(sessionId);
+    let sessionDir = session?.sessionDir;
+    if (!sessionDir) {
+      try {
+        const bundle = this.sessionStore.loadSession(sessionId);
+        if (bundle) sessionDir = bundle.sessionDir;
+      } catch (err) {
+        console.warn(`[SheetLens] Invalid sessionId '${sessionId}' while resolving artifact:`, err instanceof Error ? err.message : String(err));
+      }
+    }
+    if (!sessionDir) {
+      return { ok: false, statusCode: 404, error: "Session not found" };
+    }
+
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rawRelativePath);
+    } catch {
+      return { ok: false, statusCode: 400, error: "Malformed artifact path encoding" };
+    }
+
+    const normalizedRel = decoded.replace(/^\/+/, "");
+    if (
+      !normalizedRel ||
+      normalizedRel.includes("..") ||
+      normalizedRel.includes("\\") ||
+      normalizedRel.includes("\0")
+    ) {
+      return { ok: false, statusCode: 403, error: "Path traversal or invalid artifact path forbidden" };
+    }
+
+    const deliverablesDir = path.resolve(sessionDir, "deliverables");
+    const targetPath = path.resolve(deliverablesDir, normalizedRel);
+    if (!targetPath.startsWith(deliverablesDir + path.sep)) {
+      return { ok: false, statusCode: 403, error: "Path traversal outside deliverables directory forbidden" };
+    }
+
+    if (!fs.existsSync(targetPath)) {
+      return { ok: false, statusCode: 404, error: `Artifact '${normalizedRel}' not found` };
+    }
+    const lstat = fs.lstatSync(targetPath);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      return { ok: false, statusCode: 403, error: "Symlinks and non-file artifacts are forbidden" };
+    }
+
+    const realDeliverables = fs.realpathSync(deliverablesDir);
+    const realTarget = fs.realpathSync(targetPath);
+    if (!realTarget.startsWith(realDeliverables + path.sep)) {
+      return { ok: false, statusCode: 403, error: "Resolved artifact escapes deliverables directory" };
+    }
+
+    const filename = path.basename(targetPath);
+    const ext = path.extname(filename).toLowerCase();
+    const contentType =
+      ext === ".html"
+        ? "text/html; charset=utf-8"
+        : ext === ".csv"
+          ? "text/csv; charset=utf-8"
+          : ext === ".xlsx" || ext === ".xlsm"
+            ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            : ext === ".json"
+              ? "application/json; charset=utf-8"
+              : ext === ".md"
+                ? "text/markdown; charset=utf-8"
+                : ext === ".svg"
+                  ? "image/svg+xml; charset=utf-8"
+                  : ext === ".png"
+                    ? "image/png"
+                    : ext === ".zip"
+                      ? "application/zip"
+                      : "application/octet-stream";
+
+    return {
+      ok: true,
+      filePath: realTarget,
+      filename,
+      contentType,
+    };
+  }
+
   private buildLedgerView(ledger: SessionLedger): {
     exploreCallCount: number;
     currentPlan: PlanSnapshot | null;
@@ -1433,6 +2194,8 @@ export class WebSessionManager {
         title: session.title,
         status: session.status,
         workbookName: session.workbookName,
+        workbooks: session.workbooks.length > 0 ? session.workbooks : session.runtime.ledger.listWorkbooks(),
+        activeModelId: session.runtime.agent.state.model.id,
         question: session.question,
         verify: session.verify,
         locale: session.locale,
@@ -1526,6 +2289,43 @@ export class WebSessionManager {
       pendingClarification: null,
       error: null,
     };
+  }
+
+  /**
+   * Closes idle sessions whose `lastActiveAt` exceeds `sessionTtlMs` and cleans up ephemeral
+   * workspace directories when owned by this manager. Active running sessions are untouched.
+   */
+  async cleanupExpiredSessions(nowMs = Date.now()): Promise<string[]> {
+    const expiredIds: string[] = [];
+    for (const [id, session] of this.sessions.entries()) {
+      if (session.attachedExternal) continue;
+      if (session.status === "running" || session.status === "clarification_pending") continue;
+      if (nowMs - session.lastActiveAt > this.sessionTtlMs) {
+        expiredIds.push(id);
+      }
+    }
+
+    for (const id of expiredIds) {
+      const session = this.sessions.get(id);
+      if (!session) continue;
+      this.sessions.delete(id);
+      session.subscribers.clear();
+      session.runtime.abort();
+      try {
+        await session.runtime.close();
+      } catch (err) {
+        console.warn(`[SheetLens] Error closing expired session ${id}:`, err instanceof Error ? err.message : String(err));
+      }
+      if (this.ownsSessionsDir) {
+        try {
+          fs.rmSync(session.sessionDir, { recursive: true, force: true });
+        } catch (err) {
+          console.warn(`[SheetLens] Failed to remove expired sessionDir ${session.sessionDir}:`, err instanceof Error ? err.message : String(err));
+        }
+      }
+    }
+
+    return expiredIds;
   }
 
   async closeAll(): Promise<void> {
