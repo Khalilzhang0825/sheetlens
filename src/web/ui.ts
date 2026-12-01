@@ -3073,6 +3073,35 @@ svg.ico { display: inline-block; vertical-align: middle; flex-shrink: 0; }
 
     const isUnresolvedFail = status === "FAIL";
     const count = findings.length;
+    const onlyMinorNotes =
+      !isUnresolvedFail &&
+      count > 0 &&
+      findings.every((f) => String((f && f.severity) || "medium").toLowerCase() === "low");
+
+    if (onlyMinorNotes) {
+      card.className = "status-banner ok reveal";
+      card.innerHTML =
+        '<div class="status-banner-title">✓ ' +
+        esc(
+          isZh
+            ? "双重复核通过 · 附 " + count + " 条细节说明"
+            : "Double-check passed · " + count + " minor note(s)",
+        ) +
+        "</div>" +
+        '<div class="status-banner-sub">' +
+        esc(
+          isZh
+            ? "核心汇总数字已核对无误，以下为不影响主结论的补充细节，按需展开查看即可："
+            : "Core figures verified accurately. Expand below if you want to inspect minor notes:",
+        ) +
+        "</div>" +
+        '<details class="critic-more"><summary>' +
+        esc(isZh ? "展开查看细节说明（" + count + " 条）" : "Show minor notes (" + count + ")") +
+        "</summary>" + renderCriticFindingsHtml(findings) + "</details>";
+      bindCitationClicks(card);
+      return;
+    }
+
     card.className = "status-banner " + (isUnresolvedFail ? "err" : "warn") + " reveal";
     card.innerHTML =
       '<div class="status-banner-title">' +

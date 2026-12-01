@@ -349,6 +349,7 @@ export class SheetLensRuntime {
   private analystThinkingStartMs: number | null = null;
   private criticThinkingStartMs: number | null = null;
   private readonly pendingToolArgs = new Map<string, unknown>();
+  private readonly turnToolsCalled = new Set<string>();
 
   constructor(options: SheetLensRuntimeOptions) {
     this.mode =
@@ -472,6 +473,7 @@ export class SheetLensRuntime {
         return this.handleBeforeToolCall(assistantMessage, toolCall.name, args);
       },
       afterToolCall: async ({ toolCall, args, result, isError }) => {
+        this.turnToolsCalled.add(toolCall.name);
         return this.handleAfterToolCall(toolCall.id, toolCall.name, args, result, isError);
       },
       transformContext: async (messages) => {
@@ -568,6 +570,7 @@ export class SheetLensRuntime {
     this.wasAborted = false;
     this.activeClarificationRunning = false;
     this.clarificationTurnAssistantMsg = null;
+    this.turnToolsCalled.clear();
 
     if (!this.sessionTitle || this.sessionTitle === path.basename(this.workbookPath ?? "")) {
       const trimmedPrompt = userPrompt.replace(/\s+/g, " ").trim();
@@ -597,7 +600,7 @@ export class SheetLensRuntime {
       !anyHitTurnCap &&
       !streamError &&
       !this.wasAborted &&
-      this.shouldInvokeCritic(verifyPolicy)
+      this.shouldInvokeCritic(verifyPolicy, false)
     ) {
       const criticOutcome = await this.runVerificationLoop(maxRetries);
       criticResults.push(...criticOutcome.criticResults);
@@ -624,6 +627,7 @@ export class SheetLensRuntime {
     this.wasAborted = false;
     this.activeClarificationRunning = false;
     this.clarificationTurnAssistantMsg = null;
+    this.turnToolsCalled.clear();
 
     await this.injectWorkbookMemoryIfNeeded();
     this.persistMeta("active");
@@ -645,7 +649,7 @@ export class SheetLensRuntime {
       !anyHitTurnCap &&
       !streamError &&
       !this.wasAborted &&
-      this.shouldInvokeCritic(verifyPolicy)
+      this.shouldInvokeCritic(verifyPolicy, true)
     ) {
       const criticOutcome = await this.runVerificationLoop(maxRetries);
       criticResults.push(...criticOutcome.criticResults);
@@ -735,13 +739,24 @@ export class SheetLensRuntime {
     ];
   }
 
-  private shouldInvokeCritic(policy: SheetLensVerifyPolicy): boolean {
+  private shouldInvokeCritic(policy: SheetLensVerifyPolicy, isFollowUp = false): boolean {
     if (policy === "always") {
       return true;
     }
+    const trailer = this.ledger.buildMechanicalAuditTrailer();
+    // On follow-up turns under smart policy, avoid endless re-verification loops when the
+    // session was already verified and this turn only exported a deliverable or re-explained
+    // existing verified figures without normalizing any new tables.
+    if (isFollowUp && this.ledger.criticVerdicts.length > 0) {
+      const normalizedNew = this.turnToolsCalled.has("normalize_region");
+      const exported = this.turnToolsCalled.has("export_deliverable");
+      const queried = this.turnToolsCalled.has("query_canonical");
+      if ((exported && !normalizedNew) || (!normalizedNew && !queried)) {
+        return false;
+      }
+    }
     // Smart on-demand policy: invoke Independent Critic whenever any anomaly,
     // override, mismatch, trap, hidden exclusion, multi-table join, or unverified-SQL risk is present.
-    const trailer = this.ledger.buildMechanicalAuditTrailer();
     if (
       trailer.unverified_by_sql ||
       trailer.gate_overrides.length > 0 ||

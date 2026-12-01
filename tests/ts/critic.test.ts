@@ -419,13 +419,34 @@ describe("Independent Critic (--verify) & Bounded Retry Loop (real Pi 1.7.0 + re
         { stopReason: "toolUse" },
       ),
       fauxAssistantMessage("Wrong claim 999 [q_01]."),
-      // Retry fixes claim AND exports clean_csv deliverable with AuditLedgerSnapshot
+      // Retry fixes claim AND exports clean_csv + html_report deliverable with AuditLedgerSnapshot
+      // containing CriticFinding.summary and CriticFinding.action (verifies TS <-> Python Pydantic parity!)
       fauxAssistantMessage(
         [
           fauxToolCall(
             "export_deliverable",
             { format: "clean_csv", output_name: "verified_sales.csv", table_ids: ["sales"] },
             { id: "d_exp" },
+          ),
+          fauxToolCall(
+            "export_deliverable",
+            {
+              format: "html_report",
+              output_name: "verified_sales_report",
+              report_spec: {
+                title: "Verified Sales Report",
+                subtitle: "Post-Critic HTML export parity check",
+                executive_summary_template: "Top region East={{q_01[0].amount}}.",
+                sections: [
+                  {
+                    heading: "Summary Table",
+                    body_template: "Verified figures [q_01].",
+                    tables: [{ title: "Sales by Region", query_id: "q_01" }],
+                  },
+                ],
+              },
+            },
+            { id: "d_exp_html" },
           ),
         ],
         { stopReason: "toolUse" },
@@ -441,7 +462,9 @@ describe("Independent Critic (--verify) & Bounded Retry Loop (real Pi 1.7.0 + re
             {
               kind: "claim_sql_mismatch",
               severity: "HIGH",
-              detail: "999 is incorrect.",
+              summary: "华东金额写成了 999，实际为 30。",
+              detail: "999 is incorrect; q_01 shows 30.",
+              action: "请将华东金额更正为 30 后重新导出。",
               evidence_query_id: "q_01",
             },
           ],
@@ -459,7 +482,8 @@ describe("Independent Critic (--verify) & Bounded Retry Loop (real Pi 1.7.0 + re
 
     const result = await rt.run("Export verified sales");
     expect(result.criticVerdicts.map((v) => v.status)).toEqual(["FAIL", "PASS"]);
-    expect(result.auditTrailer.deliverables).toHaveLength(1);
+    expect(result.auditTrailer.deliverables).toHaveLength(2);
+    expect(result.auditTrailer.deliverables.map((d) => d.format)).toEqual(["clean_csv", "html_report"]);
 
     const artifacts = result.auditTrailer.deliverables[0].artifacts ?? [];
     const summaryJsonPath = artifacts.find((p) => p.endsWith("_audit_summary.json"));

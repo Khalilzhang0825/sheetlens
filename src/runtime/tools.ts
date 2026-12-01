@@ -359,7 +359,7 @@ export function createSheetLensTools(deps: SheetLensToolDeps): AgentTool<any, Sh
     name: "export_deliverable",
     label: "Export Deliverable",
     description:
-      "Export copy-on-write deliverables: clean_csv, clean_xlsx, annotated_copy (never mutating original data/formulas), or handle-bound offline html_report.",
+      "Export copy-on-write deliverables: clean_csv, clean_xlsx, annotated_copy (never mutating original data/formulas), or handle-bound offline html_report. For format='html_report', ALL report fields (title, subtitle, executive_summary_template, kpi_cards, sections) MUST be nested inside report_spec={...} (never pass title or subtitle at top level).",
     parameters: TOOL_CONTRACT_SCHEMAS.export_deliverable.parameters,
     outputSchema: TOOL_CONTRACT_SCHEMAS.export_deliverable.outputSchema,
     execute: async (_toolCallId, params: ExportDeliverableParams, signal) => {

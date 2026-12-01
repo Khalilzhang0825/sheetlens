@@ -699,6 +699,8 @@ class CriticFinding(StrictModel):
     kind: Literal["claim_sql_mismatch", "unexecuted_caliber", "sample_overlap", "derived_or_window_bias"]
     severity: Literal["low", "medium", "high"]
     detail: str
+    summary: str | None = None
+    action: str | None = None
     evidence_query_id: str | None = None
 
 
