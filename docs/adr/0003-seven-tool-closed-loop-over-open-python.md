@@ -1,6 +1,6 @@
 # Autonomous Loop Over Seven Orthogonal Primitives with Runtime Guardrails and Independent Critic
 
-Status: accepted
+Status: superseded by ADR-0004 and ADR-0005
 
 Instead of a rigid linear workflow, an unrestricted `run_python` shell, or a prompt-only Skill, SheetLens runs an open-ended Pi autonomous reasoning loop over seven composable primitives (`inspect_workbook`, `search_workbook`, `peek_region`, `normalize_region`, `query_canonical`, `export_deliverable`, `request_clarification`) enforced by five high-ROI deterministic Verification Gates, deterministic Analytical Trap scanning, three-tier Cell Provenance, an auditable override escape valve, and an optional runtime-native Independent Critic verifier (`--verify`).
 

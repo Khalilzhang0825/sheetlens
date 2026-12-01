@@ -1,6 +1,6 @@
 # Non-Destructive Investigation and Safe Multi-Format Deliverables
 
-Status: accepted
+Status: superseded by ADR-0004 and ADR-0005
 
 SheetLens never mutates original source data cells or existing formulas in place; v1 focuses on autonomous messy-workbook investigation, canonicalized analysis with Cell Provenance, and three safe copy-on-write deliverables: clean CSV/XLSX Canonical Tables, a B-lite Annotated Copy (with automatic chart/pivot/macro detection fallback), and a deterministic single-file HTML Evidence Report.
 

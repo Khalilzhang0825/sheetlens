@@ -1,8 +1,12 @@
 # SheetLens
 
-Domain vocabulary for understanding, normalizing, and analyzing messy, non-tabular enterprise spreadsheets with cell-level provenance.
+Domain vocabulary for auditing, normalizing, transforming, and reporting on messy, non-tabular enterprise spreadsheets with cell-level provenance.
 
 ## Language
+
+**Workbook Workspace**:
+A session-scoped working area holding one or more source workbooks, their derived Canonical Tables, and newly generated outputs without mutating any original uploaded file.
+_Avoid_: upload folder, project dir, file bucket
 
 **Sheet Map**:
 A compact structural overview of a worksheet's visual layout—identifying title blocks, multi-level headers, separate Table Regions, Summary Rows, and footnotes—produced before any analysis begins.
@@ -26,7 +30,7 @@ _Avoid_: citation, lineage log
 
 **Verification Gate**:
 A deterministic check applied to a Table Region or Canonical Table that enforces either an unbypassable hard block for corrupted data or an auditable soft block, clarification, or warning for structural, aggregation, or unit hazards.
-_Avoid_: linter, validator, guardrail
+_Avoid_: linter, validator, single-check rule
 
 **Gate Override**:
 An explicit, reasoned exception recorded when bypassing a heuristic Verification Gate after inspecting source evidence, mechanically disclosed in the final audit output.
@@ -52,6 +56,38 @@ _Avoid_: sum error, subtotal bug
 A newly written workbook copy that leaves all original source data cells untouched while highlighting flagged anomalies with comments and appending clean Canonical Tables or analytical summary sheets, falling back to a standalone audit workbook when the source contains charts, pivot tables, or macros.
 _Avoid_: edited original, write-back file, patched sheet
 
+**Derived Workbook**:
+A newly generated, ready-to-use spreadsheet produced by transforming, merging, or augmenting one or more source workbooks—complete with live formulas, business layout, and a cell-level change summary—verified before delivery without overwriting source files.
+_Avoid_: patched file, dump xlsx, raw export
+
+**Workbook Diff**:
+A structured comparison between a Derived Workbook and its source workbooks or Canonical Tables summarizing added sheets, modified cells, new formulas, and reconciliation deltas prior to acceptance.
+_Avoid_: file diff, changelog
+
+**Reconciliation Summary**:
+A structured four-bucket cross-table discrepancy breakdown—left-only rows, right-only rows, matched-key value deltas, and suspected key-format collisions—linked directly to source cell coordinates.
+_Avoid_: diff table, mismatch list
+
+**Table Recipe**:
+A reusable, session-exported specification capturing confirmed business calibers, structural overrides, column mappings, gate policies, and report visual tokens so recurring periodic workbooks can be re-run consistently with schema-drift detection.
+_Avoid_: macro, workflow script, saved prompt
+
+**Post-Write Gate**:
+A deterministic verification pass run automatically on every newly generated workbook or report before delivery, catching formula evaluation errors, clipped row heights, narrow-column truncation, or unverified headline figures.
+_Avoid_: post-check, linter, final script
+
+**Verified Data Bundle**:
+The compact package of cached query results, Cell Provenance metadata, Analytical Traps, audit disclosures, and user style preferences passed from the main investigation loop to the Report Designer.
+_Avoid_: report prompt, raw context dump
+
 **Evidence Report**:
-A self-contained, offline single-file HTML deliverable rendered deterministically from verified query outputs, honest inline charts, Cell Provenance references, and audit disclosures—never hand-typed prose disconnected from computed numbers.
-_Avoid_: dashboard, web template, slide deck
+A self-contained, offline, publication-grade HTML deliverable tailored to the reader and dataset—presenting conclusion-first narrative, baseline context, and custom charts whose headline figures are mechanically verified against query outputs and linked to Cell Provenance, with audit disclosures tucked into a collapsible appendix.
+_Avoid_: dashboard, fixed template, audit log page
+
+**Report Designer**:
+An isolated specialist subagent responsible for planning visual tokens, layout, and charts and authoring an Evidence Report from verified query outputs without polluting the main investigation context.
+_Avoid_: HTML generator, template engine
+
+**Domain Playbook**:
+An on-demand spreadsheet methodology—such as dirty-table audit, multi-workbook consolidation, reconciliation, formula workbook crafting, or report design—loaded dynamically only when the task calls for it.
+_Avoid_: global prompt, static checklist, plugin script
