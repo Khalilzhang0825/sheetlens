@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 # ---------------------------------------------------------------------------
 # Base & enums
@@ -55,6 +55,8 @@ SummaryLevel = Literal["group", "total"]
 VerificationBasis = Literal["reconciled", "mismatch", "no_source_checksum"]
 ProvenanceGranularity = Literal["row_exact", "group_compressed", "query_scoped"]
 WorkbookFormat = Literal["xlsx", "csv"]
+WorkbookSourceKind = Literal["uploaded", "promoted_derived"]
+RecalcStatus = Literal["recalculated_verified", "static_only_uncached", "not_applicable"]
 SheetState = Literal["visible", "hidden", "veryHidden"]
 ColumnInferredType = Literal["integer", "float", "string", "id_code", "date", "datetime", "time", "boolean", "empty"]
 AmbiguityType = Literal["metric_caliber", "unit_conflict", "reconciliation_mismatch", "hidden_rows", "scope"]
@@ -108,6 +110,7 @@ class ErrorCode:
     WORKBOOK_NOT_FOUND = "WORKBOOK_NOT_FOUND"
     WORKBOOK_CORRUPT = "WORKBOOK_CORRUPT"
     UNSUPPORTED_FORMAT = "UNSUPPORTED_FORMAT"
+    FILE_TOO_LARGE = "FILE_TOO_LARGE"
     SHEET_NOT_FOUND = "SHEET_NOT_FOUND"
     REGION_NOT_FOUND = "REGION_NOT_FOUND"
     INVALID_RANGE = "INVALID_RANGE"
@@ -207,12 +210,32 @@ class ComplexObjects(StrictModel):
     vba: bool = False
 
 
+class WorkbookOverviewItem(StrictModel):
+    workbook_id: str
+    filename: str
+    format: WorkbookFormat
+    sha256: str
+    sheet_names: list[str] = Field(default_factory=list)
+    row_counts: dict[str, int] = Field(default_factory=dict)
+    col_counts: dict[str, int] = Field(default_factory=dict)
+    fast_path: bool = False
+    has_complex_objects: ComplexObjects = Field(default_factory=ComplexObjects)
+    source_kind: WorkbookSourceKind = "uploaded"
+    recalc_status: RecalcStatus | None = None
+
+
+class WorkbookEntryInfo(WorkbookOverviewItem):
+    path: str
+    size_bytes: int = 0
+
+
 # ---------------------------------------------------------------------------
 # 1. inspect_workbook
 # ---------------------------------------------------------------------------
 
 
 class InspectWorkbookParams(StrictModel):
+    workbook_id: str | None = Field(default=None, description="Target workbook_id (defaults to 'wb_01')")
     sheets: list[str] | None = None
 
 
@@ -244,10 +267,13 @@ class SheetMap(StrictModel):
 
 
 class InspectWorkbookData(StrictModel):
+    workbook_id: str = "wb_01"
     format: WorkbookFormat
     workbook_name: str
     has_complex_objects: ComplexObjects
+    fast_path: bool = False
     sheets: list[SheetMap]
+    workbooks: list[WorkbookOverviewItem] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -256,6 +282,10 @@ class InspectWorkbookData(StrictModel):
 
 
 class SearchWorkbookParams(StrictModel):
+    workbook_id: str | None = Field(
+        default=None,
+        description="Target workbook_id (defaults to 'wb_01'; pass 'all' to search across all loaded workbooks)",
+    )
     query: str = Field(min_length=1)
     mode: Literal["substring", "regex"] = "substring"
     scope: Literal["values", "formulas", "comments", "all"] = "all"
@@ -264,6 +294,7 @@ class SearchWorkbookParams(StrictModel):
 
 
 class SearchMatch(StrictModel):
+    workbook_id: str = "wb_01"
     sheet: str
     cell: str
     match_in: Literal["values", "formulas", "comments"]
@@ -275,6 +306,7 @@ class SearchMatch(StrictModel):
 
 
 class SearchWorkbookData(StrictModel):
+    workbook_id: str = "wb_01"
     total_matches: int
     truncated: bool
     matches: list[SearchMatch]
@@ -286,6 +318,7 @@ class SearchWorkbookData(StrictModel):
 
 
 class PeekRegionParams(StrictModel):
+    workbook_id: str | None = Field(default=None, description="Target workbook_id (defaults to 'wb_01')")
     sheet: str
     range: str = Field(description="A1 range, e.g. 'A1:F30'")
     max_rows: int = Field(default=PEEK_DEFAULT_ROWS, ge=1, description="Clamped to 40")
@@ -318,6 +351,7 @@ class RegionHazards(StrictModel):
 
 
 class PeekRegionData(StrictModel):
+    workbook_id: str = "wb_01"
     sheet: str
     requested_range: str
     range: str
@@ -343,6 +377,7 @@ TABLE_NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,62}$"
 
 
 class NormalizeRegionParams(StrictModel):
+    workbook_id: str | None = Field(default=None, description="Target workbook_id (defaults to 'wb_01')")
     sheet: str
     region_id: str | None = None
     data_range: str | None = None
@@ -398,6 +433,7 @@ class ReconciliationCheck(StrictModel):
 
 
 class NormalizeRegionData(StrictModel):
+    workbook_id: str = "wb_01"
     table_id: str
     table_name: str
     version: int = Field(ge=1)
@@ -436,6 +472,14 @@ class ProvenanceCellGroup(StrictModel):
     sheet: str
     row: int
     cells: list[str]
+    workbook_id: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_none_workbook_id(self, handler: Any) -> dict[str, Any]:
+        d = handler(self)
+        if d.get("workbook_id") is None:
+            d.pop("workbook_id", None)
+        return d
 
 
 class ProvenanceRowRange(StrictModel):
@@ -443,6 +487,14 @@ class ProvenanceRowRange(StrictModel):
     sheet: str
     group_key: dict[str, JsonScalar] = Field(default_factory=dict)
     row_ranges: list[tuple[int, int]]
+    workbook_id: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_none_workbook_id(self, handler: Any) -> dict[str, Any]:
+        d = handler(self)
+        if d.get("workbook_id") is None:
+            d.pop("workbook_id", None)
+        return d
 
 
 class ProvenanceSummaryRow(StrictModel):
@@ -450,11 +502,20 @@ class ProvenanceSummaryRow(StrictModel):
     sheet: str
     row: int
     level: SummaryLevel
+    workbook_id: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_none_workbook_id(self, handler: Any) -> dict[str, Any]:
+        d = handler(self)
+        if d.get("workbook_id") is None:
+            d.pop("workbook_id", None)
+        return d
 
 
 class Provenance(StrictModel):
     granularity: ProvenanceGranularity
     tables: list[str]
+    workbooks: dict[str, str] = Field(default_factory=dict)
     exact_cells: list[ProvenanceCellGroup] | None = None
     group_ranges: list[ProvenanceRowRange] | None = None
     excluded_summary_rows: list[ProvenanceSummaryRow] = Field(default_factory=list)
@@ -586,6 +647,7 @@ class RequestClarificationData(StrictModel):
 
 
 class ViewportSliceParams(StrictModel):
+    workbook_id: str | None = Field(default=None, description="Target workbook_id (defaults to 'wb_01')")
     sheet: str
     start_row: int = Field(ge=1)
     end_row: int = Field(ge=1, description=f"Inclusive; page clamped to {VIEWPORT_MAX_PAGE_ROWS} rows")
@@ -612,12 +674,60 @@ class ViewportRow(StrictModel):
 
 
 class ViewportSliceData(StrictModel):
+    workbook_id: str = "wb_01"
     sheet: str
     start_row: int
     end_row: int
     total_rows: int
     has_more: bool
     rows: list[ViewportRow]
+
+
+class AddWorkbookParams(StrictModel):
+    path: str = Field(min_length=1)
+    workbook_id: str | None = None
+    filename: str | None = None
+    max_upload_mb: float | None = Field(default=None, gt=0)
+    fast_path_row_threshold: int | None = Field(default=None, ge=1)
+
+
+class AddWorkbookData(StrictModel):
+    workbook: WorkbookEntryInfo
+    workbooks: list[WorkbookEntryInfo] = Field(default_factory=list)
+
+
+class RemoveWorkbookParams(StrictModel):
+    workbook_id: str = Field(min_length=1)
+
+
+class RemoveWorkbookData(StrictModel):
+    removed_workbook_id: str
+    workbooks: list[WorkbookEntryInfo] = Field(default_factory=list)
+
+
+class ListWorkbooksParams(StrictModel):
+    pass
+
+
+class ListWorkbooksData(StrictModel):
+    workbooks: list[WorkbookEntryInfo] = Field(default_factory=list)
+
+
+class PromoteWorkbookParams(StrictModel):
+    artifact_path: str = Field(min_length=1)
+    filename: str | None = None
+    recalc_status: RecalcStatus | None = None
+    allow_uncached_formulas: bool = False
+    max_upload_mb: float | None = Field(default=None, gt=0)
+    fast_path_row_threshold: int | None = Field(default=None, ge=1)
+
+
+class PromoteWorkbookData(StrictModel):
+    workbook: WorkbookEntryInfo | None = None
+    workbooks: list[WorkbookEntryInfo] = Field(default_factory=list)
+    recalc_status: RecalcStatus
+    uncached_formulas: int = 0
+    promoted: bool = True
 
 
 class PingParams(StrictModel):
@@ -641,6 +751,7 @@ class PingData(StrictModel):
     session_dir: str
     workbook_path: str | None
     workbook_loaded: bool
+    workbooks: list[str] = Field(default_factory=list)
     duckdb: DuckDBStatus
     registered_tools: list[str]
 
@@ -651,6 +762,7 @@ class PingData(StrictModel):
 
 
 class AuditTableEntry(StrictModel):
+    workbook_id: str = "wb_01"
     table_id: str
     table_name: str
     version: int = 1

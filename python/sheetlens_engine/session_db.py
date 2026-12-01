@@ -32,7 +32,8 @@ DB_FILENAME = "session.duckdb"
 MEMORY_LIMIT = "1GB"
 SCHEMA_VERSION = "1"
 QUERY_RESULT_PREFIX = "_sl_qr_"
-METADATA_TABLES = ("_sl_canonical_tables", "_sl_query_cache", "_sl_session_meta")
+FAST_PATH_TABLE_PREFIX = "_sl_fp_"
+METADATA_TABLES = ("_sl_canonical_tables", "_sl_query_cache", "_sl_session_meta", "_sl_workbooks")
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
 _SCHEMA = (
@@ -40,6 +41,26 @@ _SCHEMA = (
     CREATE TABLE IF NOT EXISTS _sl_session_meta (
         key VARCHAR PRIMARY KEY,
         value VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS _sl_workbooks (
+        workbook_id VARCHAR PRIMARY KEY,
+        seq INTEGER NOT NULL,
+        filename VARCHAR NOT NULL,
+        path VARCHAR NOT NULL,
+        format VARCHAR NOT NULL,
+        sha256 VARCHAR NOT NULL,
+        sheet_names JSON,
+        row_counts JSON,
+        col_counts JSON,
+        fast_path BOOLEAN NOT NULL DEFAULT false,
+        has_complex_objects JSON,
+        source_kind VARCHAR NOT NULL DEFAULT 'uploaded',
+        recalc_status VARCHAR,
+        size_bytes BIGINT NOT NULL DEFAULT 0,
+        extra JSON,
+        added_at TIMESTAMP DEFAULT current_timestamp
     )
     """,
     """
@@ -63,6 +84,7 @@ _SCHEMA = (
         table_traps JSON,
         gate_overrides JSON,
         extra JSON,
+        workbook_id VARCHAR NOT NULL DEFAULT 'wb_01',
         created_at TIMESTAMP DEFAULT current_timestamp,
         PRIMARY KEY (table_id, version)
     )
@@ -100,6 +122,27 @@ def _load(v: Any) -> Any:
 
 
 @dataclass
+class WorkbookDBRecord:
+    """Persisted metadata row for a workbook registered in the session workspace."""
+
+    workbook_id: str
+    seq: int
+    filename: str
+    path: str
+    format: str
+    sha256: str
+    sheet_names: list[str] = field(default_factory=list)
+    row_counts: dict[str, int] = field(default_factory=dict)
+    col_counts: dict[str, int] = field(default_factory=dict)
+    fast_path: bool = False
+    has_complex_objects: dict[str, bool] = field(default_factory=lambda: {"charts": False, "pivot_tables": False, "vba": False})
+    source_kind: str = "uploaded"
+    recalc_status: str | None = None
+    size_bytes: int = 0
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
 class CanonicalTableRecord:
     """Metadata row for one version of a Canonical Table (``table_id`` == physical table)."""
 
@@ -112,7 +155,7 @@ class CanonicalTableRecord:
     row_count: int = 0
     region_id: str | None = None
     columns: list[dict[str, Any]] = field(default_factory=list)
-    #: e.g. {"__src_sheet": "Sales", "row_ranges": [[4, 20]], "column_map": {"amount": "C"}}
+    #: e.g. {"__src_workbook": "wb_01", "__src_sheet": "Sales", "row_ranges": [[4, 20]], "column_map": {"amount": "C"}}
     source_coordinates: dict[str, Any] = field(default_factory=dict)
     excluded_summary_rows: list[dict[str, Any]] = field(default_factory=list)
     excluded_hidden_rows: list[int] = field(default_factory=list)
@@ -121,6 +164,7 @@ class CanonicalTableRecord:
     table_traps: list[dict[str, Any]] = field(default_factory=list)
     gate_overrides: list[dict[str, Any]] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
+    workbook_id: str = "wb_01"
     version: int = 0  # assigned by register_canonical_table
     active: bool = True
 
@@ -153,6 +197,9 @@ class SessionDB:
         with self._lock:
             for ddl in _SCHEMA:
                 self.conn.execute(ddl)
+            self.conn.execute(
+                "ALTER TABLE _sl_canonical_tables ADD COLUMN IF NOT EXISTS workbook_id VARCHAR DEFAULT 'wb_01'"
+            )
             self.conn.execute(
                 "INSERT INTO _sl_session_meta VALUES ('schema_version', ?) ON CONFLICT (key) DO NOTHING",
                 [SCHEMA_VERSION],
@@ -225,6 +272,125 @@ class SessionDB:
         )
         return bool(rows)
 
+    # -- workbooks ------------------------------------------------------------
+    _WB_COLS = (
+        "workbook_id, seq, filename, path, format, sha256, sheet_names, row_counts, col_counts, "
+        "fast_path, has_complex_objects, source_kind, recalc_status, size_bytes, extra"
+    )
+
+    def _wb_from_row(self, r: tuple) -> WorkbookDBRecord:
+        return WorkbookDBRecord(
+            workbook_id=r[0],
+            seq=int(r[1]),
+            filename=r[2],
+            path=r[3],
+            format=r[4],
+            sha256=r[5],
+            sheet_names=_load(r[6]) or [],
+            row_counts=_load(r[7]) or {},
+            col_counts=_load(r[8]) or {},
+            fast_path=bool(r[9]),
+            has_complex_objects=_load(r[10]) or {"charts": False, "pivot_tables": False, "vba": False},
+            source_kind=r[11] or "uploaded",
+            recalc_status=r[12],
+            size_bytes=int(r[13] or 0),
+            extra=_load(r[14]) or {},
+        )
+
+    def next_workbook_seq(self) -> int:
+        with self._lock:
+            row = self.fetchall("SELECT value FROM _sl_session_meta WHERE key = 'workbook_seq'")
+            meta_seq = int(row[0][0]) if row else 0
+            max_seq = int(self.fetchall("SELECT coalesce(max(seq), 0) FROM _sl_workbooks")[0][0])
+            nxt = max(meta_seq, max_seq) + 1
+            self.execute(
+                "INSERT INTO _sl_session_meta VALUES ('workbook_seq', ?) "
+                "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                [str(nxt)],
+            )
+            return nxt
+
+    def bump_workbook_seq(self, seq: int) -> None:
+        with self._lock:
+            row = self.fetchall("SELECT value FROM _sl_session_meta WHERE key = 'workbook_seq'")
+            cur = int(row[0][0]) if row else 0
+            if seq > cur:
+                self.execute(
+                    "INSERT INTO _sl_session_meta VALUES ('workbook_seq', ?) "
+                    "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    [str(seq)],
+                )
+
+    def upsert_workbook(self, rec: WorkbookDBRecord) -> None:
+        with self._lock:
+            self.execute(
+                """
+                INSERT INTO _sl_workbooks (
+                    workbook_id, seq, filename, path, format, sha256, sheet_names, row_counts, col_counts,
+                    fast_path, has_complex_objects, source_kind, recalc_status, size_bytes, extra
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (workbook_id) DO UPDATE SET
+                    seq = excluded.seq,
+                    filename = excluded.filename,
+                    path = excluded.path,
+                    format = excluded.format,
+                    sha256 = excluded.sha256,
+                    sheet_names = excluded.sheet_names,
+                    row_counts = excluded.row_counts,
+                    col_counts = excluded.col_counts,
+                    fast_path = excluded.fast_path,
+                    has_complex_objects = excluded.has_complex_objects,
+                    source_kind = excluded.source_kind,
+                    recalc_status = excluded.recalc_status,
+                    size_bytes = excluded.size_bytes,
+                    extra = excluded.extra
+                """,
+                [
+                    rec.workbook_id,
+                    rec.seq,
+                    rec.filename,
+                    rec.path,
+                    rec.format,
+                    rec.sha256,
+                    _dump(rec.sheet_names),
+                    _dump(rec.row_counts),
+                    _dump(rec.col_counts),
+                    rec.fast_path,
+                    _dump(rec.has_complex_objects),
+                    rec.source_kind,
+                    rec.recalc_status,
+                    rec.size_bytes,
+                    _dump(rec.extra),
+                ],
+            )
+            self.bump_workbook_seq(rec.seq)
+
+    def delete_workbook(self, workbook_id: str) -> bool:
+        with self._lock:
+            exists = self.get_workbook(workbook_id) is not None
+            if exists:
+                self.execute("DELETE FROM _sl_workbooks WHERE workbook_id = ?", [workbook_id])
+            self.drop_fast_path_tables(workbook_id)
+            return exists
+
+    def get_workbook(self, workbook_id: str) -> WorkbookDBRecord | None:
+        rows = self.fetchall(f"SELECT {self._WB_COLS} FROM _sl_workbooks WHERE workbook_id = ?", [workbook_id])
+        return self._wb_from_row(rows[0]) if rows else None
+
+    def list_workbooks(self) -> list[WorkbookDBRecord]:
+        rows = self.fetchall(f"SELECT {self._WB_COLS} FROM _sl_workbooks ORDER BY seq, workbook_id")
+        return [self._wb_from_row(r) for r in rows]
+
+    def drop_fast_path_tables(self, workbook_id: str) -> None:
+        prefix = f"{FAST_PATH_TABLE_PREFIX}{re.sub(r'[^A-Za-z0-9_]', '_', workbook_id)}_"
+        with self._lock:
+            rows = self.fetchall(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_name LIKE ?",
+                [prefix + "%"],
+            )
+            for (tname,) in rows:
+                self.execute(f"DROP TABLE IF EXISTS {quote_ident(tname)}")
+
     # -- canonical tables --------------------------------------------------------
     def create_table_from_rows(
         self,
@@ -253,14 +419,15 @@ class SessionDB:
                 INSERT INTO _sl_canonical_tables (
                     table_id, version, active, table_name, status, sheet, source_range, region_id,
                     row_count, verification_basis, columns, source_coordinates, excluded_summary_rows,
-                    excluded_hidden_rows, excluded_rows, gate_verdicts, table_traps, gate_overrides, extra
-                ) VALUES (?, ?, true, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    excluded_hidden_rows, excluded_rows, gate_verdicts, table_traps, gate_overrides, extra, workbook_id
+                ) VALUES (?, ?, true, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     rec.table_id, version, rec.table_name, rec.status, rec.sheet, rec.source_range, rec.region_id,
                     rec.row_count, rec.verification_basis, _dump(rec.columns), _dump(rec.source_coordinates),
                     _dump(rec.excluded_summary_rows), _dump(rec.excluded_hidden_rows), _dump(rec.excluded_rows),
                     _dump(rec.gate_verdicts), _dump(rec.table_traps), _dump(rec.gate_overrides), _dump(rec.extra),
+                    rec.workbook_id,
                 ],
             )
             rec.version = version
@@ -270,7 +437,7 @@ class SessionDB:
     _CT_COLS = (
         "table_id, version, active, table_name, status, sheet, source_range, region_id, row_count, "
         "verification_basis, columns, source_coordinates, excluded_summary_rows, excluded_hidden_rows, "
-        "excluded_rows, gate_verdicts, table_traps, gate_overrides, extra"
+        "excluded_rows, gate_verdicts, table_traps, gate_overrides, extra, workbook_id"
     )
 
     def _ct_from_row(self, r: tuple) -> CanonicalTableRecord:
@@ -281,6 +448,7 @@ class SessionDB:
             excluded_summary_rows=_load(r[12]) or [], excluded_hidden_rows=_load(r[13]) or [],
             excluded_rows=_load(r[14]) or [], gate_verdicts=_load(r[15]) or [],
             table_traps=_load(r[16]) or [], gate_overrides=_load(r[17]) or [], extra=_load(r[18]) or {},
+            workbook_id=r[19] or "wb_01",
         )
 
     def get_canonical_table(self, table_id: str, version: int | None = None) -> CanonicalTableRecord | None:
