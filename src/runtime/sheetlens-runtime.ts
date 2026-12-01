@@ -366,8 +366,6 @@ export class SheetLensRuntime {
   private primaryStreamFn: StreamFn;
   private criticModel: Model<Api>;
   private criticStreamFn: StreamFn;
-  private reportModel?: Model<Api>;
-  private reportStreamFn?: StreamFn;
   private readonly criticMaxSteps: number;
   private readonly criticSystemPrompt?: string;
   private readonly getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
