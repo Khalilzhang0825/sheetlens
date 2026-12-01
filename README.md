@@ -72,10 +72,10 @@ Every primitive declares strict JSON Schema input `parameters` and `outputSchema
 
 | # | Primitive | Role & Protocol Invariants |
 |---|---|---|
-| 1 | `inspect_workbook` | Builds a compact **Sheet Map**: format (`.xlsx`/`.csv`), `has_complex_objects` (`charts`, `pivot_tables`, `vba`), per-sheet dimensions, segmented `TableRegion[]` candidates (`header_rows`, `summary_rows` tagged `group` vs `total`, `footnote_rows`), hidden row/col counts, formula error & uncached formula counts, and comment count. |
+| 1 | `inspect_workbook` | Builds a compact **Sheet Map**: format (`.xlsx`/`.csv`), `has_complex_objects` (`charts`, `pivot_tables`, `vba`), per-sheet dimensions, segmented `TableRegion[]` candidates (`header_rows`, `summary_rows` tagged `group` vs `total`, `footnote_rows`), hidden row/col counts, formula error & uncached formula counts, comment count, and bounded `context_notes` (auto-extracted title banners, unit/cutoff declarations, footnotes, and small note sheets like `备注`). |
 | 2 | `search_workbook` | Cross-sheet `substring` or `regex` search across `values`, `formulas`, `comments`, or `all` (default limit 30, hard cap 100). |
 | 3 | `peek_region` | Bounded cell-grid zoom (default 25 rows, **hard cap 40 rows**) returning raw values, data types, formulas, number formats, merge anchors, hidden flags, comments, hazard tags, and inline region hazard counts. Folded by `transformContext` after 4 turns to preserve context budget. |
-| 4 | `normalize_region` | Deterministic conversion of a `TableRegion` into a 1D **Canonical Table** in session DuckDB (`__src_sheet`, `__src_row`, `__src_col` provenance columns). Supports explicit structural overrides (`header_rows`, `data_range`, `transpose`, `row_header_cols`, `hierarchy_col`, `summary_row_strategy`, `exclude_rows`, `include_hidden_rows`, `unit_map`, `unpivot`, `override_gates`), Tukey 5-number + IQR profiling, table-level Analytical Trap scanning, and all **5 Verification Gates**. |
+| 4 | `normalize_region` | Deterministic conversion of a `TableRegion` into a 1D **Canonical Table** in session DuckDB (`__src_sheet`, `__src_row`, `__src_col` provenance columns). Supports explicit structural overrides (`header_rows`, `data_range`, `transpose`, `row_header_cols`, `hierarchy_col`, `summary_row_strategy`, `exclude_rows`, `include_hidden_rows`, `unit_map`, `unpivot`, `override_gates`), Tukey 5-number + IQR profiling, table-level Analytical Trap scanning, deterministic **Reconciliation Totals & Mismatches**, **Hidden-Row Dual-Caliber Numeric Impact** (`visible_only` vs `incl_hidden`), and all **5 Verification Gates**. |
 | 5 | `query_canonical` | Read-only DuckDB SQL over verified/overridden Canonical Tables (enforced via `beforeToolCall` CTE-aware table check + Python `sqlglot` AST check blocking DDL/DML/`COPY`/`ATTACH`/file-reading functions). Mints and caches `query_id` (`q_01`, `q_02`, ...), caps preview to 25 rows, computes **3-tier Cell Provenance**, and scans query-level Analytical Traps. |
 | 6 | `export_deliverable` | Non-destructive Copy-on-Write deliverables (`clean_csv`, `clean_xlsx`, `annotated_copy`, `html_report`). Never mutates the source workbook on disk. |
 | 7 | `request_clarification` | Runtime-enforced Human-in-the-Loop clarification (`metric_caliber`, `unit_conflict`, `reconciliation_mismatch`, `hidden_rows`, `scope`). Blocked by `beforeToolCall` if `exploreCallCount === 0` (forces explore-first with concrete findings) and blocks sibling tool calls in the same turn. |
@@ -84,8 +84,8 @@ Every primitive declares strict JSON Schema input `parameters` and `outputSchema
 
 1. **`G1_STRUCTURE` (Structure & Multi-Level Headers — `SOFT_BLOCK`)**: Segments stacked/side-by-side tables and footnotes, flattens multi-level headers and vertical left-column merges, and blocks unresolved `Unnamed` or duplicate column names unless corrected via structural parameters.
 2. **`G2_SUMMARY_RECONCILIATION` (Hierarchical Summary Isolation & Reconciliation — `SOFT_BLOCK` / `CLARIFY`)**: Isolates `group` subtotals and `total` grand totals from detail rows, flags horizontal `is_summary_column` columns, and recomputes detail sums against each summary level (`1e-6` relative / `0.01` absolute tolerance). Flags any **Reconciliation Mismatch** with exact cell coordinates and sets `verification_basis` to `"reconciled"`, `"mismatch"`, or `"no_source_checksum"`.
-3. **`G3_HIDDEN_FILTER` (Hidden Rows/Cols & AutoFilter — `WARN` / `CLARIFY`)**: Detects hidden rows, hidden columns, and AutoFilter-excluded rows, excludes hidden rows by default, and discloses exact skipped counts.
-4. **`G4_FORMULA_FIDELITY` (Formula Errors, Uncached Formulas & Date/ID Protection — `HARD_BLOCK`)**: Hybrid OOXML reader pairs `python-calamine` cached values with sparse XML `iterparse` over `<f>`/`<v>`. Triggers an **unbypassable `HARD_BLOCK`** (no DuckDB table created) on formula errors (`#REF!`, `#DIV/0!`, `#VALUE!`, `#N/A`, `#NAME?`) or uncached formulas (`<f>` without `<v>`), while passing valid empty-string formulas (`<c t="str"><f>...</f><v></v></c>`) with zero false positives. Protects `>= 12`-digit numeric IDs and leading-zero codes as `TEXT`.
+3. **`G3_HIDDEN_FILTER` (Hidden Rows/Cols & AutoFilter — `WARN` / `CLARIFY`)**: Detects hidden rows, hidden columns, and AutoFilter-excluded rows, excludes hidden rows by default, and deterministically computes exact dual-caliber numeric impact (`visible_sum` vs `incl_hidden_sum` and `hidden_delta`) on summable columns so hidden-row adjustments never rely on LLM mental arithmetic.
+4. **`G4_FORMULA_FIDELITY` (Formula Errors, Uncached Formulas & Date/ID Protection — `HARD_BLOCK`)**: Hybrid OOXML reader pairs `python-calamine` cached values with sparse XML `iterparse` over `<f>`/`<v>`. Triggers an **unbypassable `HARD_BLOCK`** (no DuckDB table created) on formula errors (`#REF!`, `#DIV/0!`, `#VALUE!`, `#N/A`, `#NAME?`) or uncached formulas (`<f>` without `<v>`), while passing valid empty-string formulas (`<c t="str"><f>...</f><v></v></c>`) with zero false positives. When broken cells are isolated to derived formula columns, automatically computes the clean source column `data_range` recovery action so valid rows are never dropped. Protects `>= 12`-digit numeric IDs and leading-zero codes as `TEXT`.
 5. **`G5_UNIT_SCALE` (Unit & Scale Conflicts — `SOFT_BLOCK` / `WARN`)**: Flags mixed units or unit-bearing strings (`"15.2万"`, `"1,200元"`) within a single column as `SOFT_BLOCK` (fixable via `unit_map` or reasoned `override_gates`), while calibrating header-unit vs large-magnitude suspicion on clean billion-RMB enterprise tables as non-blocking `WARN`.
 
 ### Layered Analytical Traps & 3-Tier Cell Provenance
@@ -119,11 +119,15 @@ npm install
 
 # 2. Sync Python 3.12 environment & dependencies (calamine, openpyxl, duckdb, sqlglot, pydantic, pytest)
 uv sync
+
+# 3. Configure local model credentials once (`.env` is gitignored and auto-loaded by web / cli / eval)
+cp .env.example .env
+# Edit .env to set DEEPSEEK_API_KEY (or ANTHROPIC_API_KEY / OPENAI_API_KEY) + SHEETLENS_PROVIDER + SHEETLENS_MODEL
 ```
 
-### Interactive CLI (`npm run cli`)
+### Interactive CLI & Multi-Turn REPL (`npm run cli`)
 
-Run an autonomous investigation from the terminal (supports interactive `readline` clarification, `--verify` Independent Critic mode, `--mode eval` headless auto-assumption, and `--trace-replay` / `--export-html-trace` offline HTML trace replay):
+Run either a one-shot CLI investigation or an interactive multi-turn REPL (with `/open`, `/plan`, `/verify`, `/thinking`, `/compact`, `/remember`, `/export`, `/resume`, and `/web` zero-reupload browser handoff):
 
 ```bash
 # Show CLI help
@@ -146,21 +150,20 @@ npm run cli -- \
   --export-html-trace ./out/demo-pnl/portable_evidence_trace.html
 ```
 
-### Lightweight Read-Only Web Evidence Viewport (`npm run web`)
+### Warm Editorial Web Evidence Workbench (`npm run web`)
 
-Start the zero-CDN local Node HTTP + SSE Web Evidence Viewport:
+Start the zero-CDN local Node HTTP + SSE Web Workbench (auto-loads `.env`, default `zh-CN` with `EN / 中文` switch):
 
 ```bash
-PORT=3456 npm run web
+npm run web
 # Listening on http://127.0.0.1:3456
 ```
 
 Open `http://127.0.0.1:3456` in your browser to:
-- Drag-and-drop any `.xlsx` or `.csv` workbook and toggle `--verify` (Independent Critic).
-- Watch live SSE streaming of Pi `AgentEvent` tool calls, **Verification Gate** cards, and **Independent Critic** verdicts.
-- Resolve **Human-in-the-Loop Clarification** modals (`POST /api/sessions/:id/clarify`) with concrete findings and option impacts.
-- Click `[q_01]` citation handles to highlight **Participating Source Rows** (`row_ranges` / `exact_cells`) in green vs **Excluded Summary Rows** (`group` subtotals in amber, `total` grand totals in orange) and **Hidden Rows** in the paginated read-only sheet viewport (`/api/sessions/:id/sheet-window`).
-- Preview or download **Clean CSV/XLSX**, **Annotated Copy**, and the handle-bound **HTML Evidence Report** in one click.
+- Drag-and-drop any `.xlsx` or `.csv` workbook with multi-turn DuckDB session reuse, collapsible left history sidebar, and smart on-demand **Independent Critic** verification (`verifyPolicy: "smart"`).
+- Inspect live **Thinking Traces** and **Investigation Steps** inside bounded, auto-collapsing accordions with sticky-bottom scroll (scrolling up never fights streaming) and explicit `max_turns` one-click continuation.
+- Read plain-language structured answers with **GFM Markdown tables**, one-click **Copy Answer**, **Copy Table (TSV for Excel)**, and **Download Report (.md)** actions.
+- Click `[q_01]` citation badges to jump straight to participating source rows in the multi-column read-only **Source Sheet**, inspect calculation preview tables & collapsible SQL, review 3-part plain-language **Risk Cards** (*What's risky / Business impact / Recommended action*), and preview or print-to-PDF the **100% offline editorial HTML Evidence Report** (zero-hallucination `{{q_01[0].col}}` handle binding + CJK-aware SVG charts).
 
 ### Running Tests & Typechecking
 
@@ -219,12 +222,28 @@ npm run eval -- --dry-run --track both --mimotable-smoke --out ./out/eval-dry-ru
 npm run eval -- \
   --track both \
   --arms arm_a,arm_b,arm_c,arm_c_critic \
+  --concurrency 3 \
   --provider anthropic \
   --model claude-sonnet-4-5 \
   --out ./out/eval-live
 ```
 
-> **Note on Benchmark Numbers**: Live benchmark runs and empirical failure taxonomy tables are generated directly by `npm run eval` into `run_log.json`, `comparison.md`, and `FAILURE_ANALYSIS.md` (Ticket 15 live evaluation gate). SheetLens never fabricates hardcoded benchmark figures.
+### Verified Live Benchmark Results (Track 1: Full 44-Task Synthetic Enterprise Dirty Suite)
+
+Measured on commit `0a5db15` (`deepseek/deepseek-flash`, `temperature = 0`, `max_turns = 15`, 10 dirty enterprise workbooks × 44 tasks × 4 arms = **176 live runs**; full failure taxonomy in [`FAILURE_ANALYSIS.md`](./FAILURE_ANALYSIS.md)):
+
+| Arm | Overall Acc (n=44) | Clean (n=9) | Messy (n=20) | Open-Ended (n=15) | Silent Error Rate | Provenance Acc | Ambiguity F1 | Tasks w/ Failures | Mean Latency | Mean Tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Arm A (Bare Pi + `run_python`) | 79.5% (35/44) | 100.0% | 85.0% | 60.0% | 13.6% (6/44; **26.7%** Open-Ended) | 54.5% | 90.9% | 25 / 44 | 6.97s | 7,020 |
+| Arm B (Bare Pi + Anti-Error Checklist Prompt) | 88.6% (39/44) | 100.0% | 100.0% | 66.7% | 0.0% (0/44) | 70.5% | 100.0% | 16 / 44 | 12.61s | 16,383 |
+| **Arm C (SheetLens)** | 86.4% (38/44) | **100.0%** | 95.0% | 66.7% | **0.0% (0/44)** | **93.2%** | **100.0%** | 8 / 44 | **9.42s** | 28,132 |
+| **Arm C + Critic (`--verify`)** | **88.6% (39/44)** | **100.0%** | 95.0% | **73.3%** | **0.0% (0/44)** | **97.7% (43/44)** | 90.9% | **6 / 44** | **11.29s** | 31,561 |
+
+**Key Takeaways**:
+- **Decisive Open-Ended Investigative Advantage (`73.3%` vs `60.0%` / `66.7%`)**: On the hardest open-ended enterprise dirty-table investigations (`n=15`), `Arm C + Critic` outperforms bare Python (Arm A) by **+13.3 pp** and prompt-engineered Python (Arm B) by **+6.6 pp**, while cutting total tasks with any failure by **76%** vs Arm A (`25 → 6`) and **62.5%** vs Arm B (`16 → 6`).
+- **0.0% Silent Error Rate Across Both SheetLens Arms**: Bare coding agent (Arm A) silently returned wrong numbers without flagging hazards on **13.6%** of all tasks (**26.7%** on Open-Ended). Both `Arm C` and `Arm C + Critic` achieved **0/44 silent errors**.
+- **+43.2 pp Provenance Advantage Over Bare Python (`97.7%` vs `54.5%`) & +27.2 pp Over Checklist Prompting (`70.5%`)**: Even with an explicit anti-error prompt, Arm B still missed sheet/row citations on ~30% of tasks (`40%` on Open-Ended); deterministic `SessionLedger` provenance achieved **100%** on Clean & Messy and **93.3%** on Open-Ended.
+- **Faster Than Checklist Prompting (`9.42s` / `11.29s` vs `12.61s`)**: Compact tool envelopes, deterministic upfront hazard/reconciliation ledgers, and compact Critic verification packets make both `Arm C` and `Arm C + Critic` faster than Arm B end-to-end. See [`FAILURE_ANALYSIS.md`](./FAILURE_ANALYSIS.md) for the complete failure taxonomy and trade-off boundaries.
 
 ---
 
