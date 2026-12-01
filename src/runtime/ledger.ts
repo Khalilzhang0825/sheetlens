@@ -16,6 +16,8 @@ import type {
   NormalizeRegionParams,
   PeekRegionData,
   PlanSnapshot,
+  PostWriteCheckItem,
+  PostWriteGateStatus,
   Provenance,
   QueryCanonicalData,
   QueryColumn,
@@ -27,11 +29,40 @@ import type {
   SheetMap,
   SummaryRowRef,
   ToolEnvelope,
+  TransformRecalcStatus,
+  TransformWorkbookData,
+  TransformWorkbookParams,
   VerificationBasis,
   WorkbookEntryInfo,
   WorkbookFormat,
   WorkbookOverviewItem,
+  WriteMode,
 } from "../contracts.js";
+
+export function normalizeWriteOutputKey(rawFilename: string | undefined): string {
+  const raw = (rawFilename ?? "derived_workbook").trim().replace(/\\/g, "/");
+  const segments = raw.split("/").filter((s) => s && s !== "." && s !== "..");
+  const last = segments[segments.length - 1] ?? "derived_workbook";
+  const withoutExt = last.replace(/\.(xlsx|xlsm|csv)$/i, "");
+  const safe = withoutExt.replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]+/g, "_").replace(/^[._-]+|[._-]+$/g, "");
+  return `${(safe || "derived_workbook").toLowerCase()}.xlsx`;
+}
+
+export interface TransformDeliverableRecord {
+  filename: string;
+  deliverable_path: string | null;
+  description: string;
+  write_mode_requested: WriteMode;
+  write_mode_applied: WriteMode;
+  recalc_status: TransformRecalcStatus;
+  post_write_gate_status: PostWriteGateStatus;
+  failures: PostWriteCheckItem[];
+  warnings: PostWriteCheckItem[];
+  complex_object_disclosure: string | null;
+  source_unmodified: boolean;
+  attempt: number;
+  toolCallId: string;
+}
 
 export interface WorkbookMetaRecord {
   workbook_id?: string;
@@ -102,6 +133,9 @@ export interface SerializedSessionLedger {
   executedQueries: ExecutedQueryRecord[];
   clarifications: AmbiguityPointRecord[];
   deliverables: ExportDeliverableData[];
+  transformDeliverables?: TransformDeliverableRecord[];
+  unresolvedWriteGateFailures?: Array<[string, TransformDeliverableRecord]>;
+  writeGateFailuresByFile?: Array<[string, number]>;
   criticVerdicts: CriticVerdictRecord[];
   touchedRegions: TouchedRegionHazard[];
   criticUnresolvedConflict: boolean;
@@ -120,6 +154,8 @@ export interface MechanicalAuditTrailer {
   reconciliation_mismatches: ReconciliationMismatch[];
   ambiguity_points: AmbiguityPointRecord[];
   deliverables: ExportDeliverableData[];
+  transform_deliverables: TransformDeliverableRecord[];
+  unresolved_write_gate_failures: TransformDeliverableRecord[];
   critic_verdicts: CriticVerdictRecord[];
   critic_unresolved_conflict: boolean;
   unverified_by_sql: boolean;
@@ -182,6 +218,9 @@ export class SessionLedger {
   readonly executedQueries = new Map<string, ExecutedQueryRecord>();
   readonly clarifications: AmbiguityPointRecord[] = [];
   readonly deliverables: ExportDeliverableData[] = [];
+  readonly transformDeliverables: TransformDeliverableRecord[] = [];
+  readonly unresolvedWriteGateFailures = new Map<string, TransformDeliverableRecord>();
+  readonly writeGateFailuresByFile = new Map<string, number>();
   readonly criticVerdicts: CriticVerdictRecord[] = [];
   readonly touchedRegions: TouchedRegionHazard[] = [];
 
@@ -283,6 +322,14 @@ export class SessionLedger {
     };
   }
 
+  getWriteGateFailureCount(outputFilename: string | undefined): number {
+    return this.writeGateFailuresByFile.get(normalizeWriteOutputKey(outputFilename)) ?? 0;
+  }
+
+  getUnresolvedWriteGateFailures(): TransformDeliverableRecord[] {
+    return [...this.unresolvedWriteGateFailures.values()].map((r) => structuredClone(r));
+  }
+
   toJSON(): SerializedSessionLedger {
     return {
       version: 1,
@@ -295,6 +342,12 @@ export class SessionLedger {
       executedQueries: [...this.executedQueries.values()].map((q) => structuredClone(q)),
       clarifications: structuredClone(this.clarifications),
       deliverables: structuredClone(this.deliverables),
+      transformDeliverables: structuredClone(this.transformDeliverables),
+      unresolvedWriteGateFailures: [...this.unresolvedWriteGateFailures.entries()].map(([k, v]) => [
+        k,
+        structuredClone(v),
+      ]),
+      writeGateFailuresByFile: [...this.writeGateFailuresByFile.entries()],
       criticVerdicts: structuredClone(this.criticVerdicts),
       touchedRegions: structuredClone(this.touchedRegions),
       criticUnresolvedConflict: this.criticUnresolvedConflict,
@@ -341,6 +394,15 @@ export class SessionLedger {
     }
     for (const d of raw.deliverables ?? []) {
       ledger.deliverables.push(structuredClone(d));
+    }
+    for (const td of raw.transformDeliverables ?? []) {
+      ledger.transformDeliverables.push(structuredClone(td));
+    }
+    for (const [k, v] of raw.unresolvedWriteGateFailures ?? []) {
+      ledger.unresolvedWriteGateFailures.set(k, structuredClone(v));
+    }
+    for (const [k, v] of raw.writeGateFailuresByFile ?? []) {
+      ledger.writeGateFailuresByFile.set(k, Number(v));
     }
     for (const v of raw.criticVerdicts ?? []) {
       ledger.criticVerdicts.push(structuredClone(v));
@@ -566,6 +628,41 @@ export class SessionLedger {
         break;
       }
 
+      case "transform_workbook": {
+        const params = (args ?? {}) as Partial<TransformWorkbookParams>;
+        const data = (envelope.data ?? {}) as Partial<TransformWorkbookData>;
+        if ((envelope.status === "ok" || envelope.status === "soft_blocked") && data.post_write_gate) {
+          const filename = data.filename ?? params.output_filename ?? "derived_workbook.xlsx";
+          const key = normalizeWriteOutputKey(filename);
+          const prevFails = this.writeGateFailuresByFile.get(key) ?? 0;
+          const isGateFail = envelope.status === "soft_blocked" || data.post_write_gate.status === "FAIL";
+          const attempt = prevFails + 1;
+          const rec: TransformDeliverableRecord = {
+            filename,
+            deliverable_path: data.deliverable_path ?? null,
+            description: data.description ?? params.description ?? "",
+            write_mode_requested: data.write_mode_requested ?? params.write_mode ?? "clean_rebuild",
+            write_mode_applied: data.write_mode_applied ?? params.write_mode ?? "clean_rebuild",
+            recalc_status: data.recalc_status ?? "no_formulas",
+            post_write_gate_status: data.post_write_gate.status,
+            failures: structuredClone(data.post_write_gate.failures ?? []),
+            warnings: structuredClone(data.post_write_gate.warnings ?? []),
+            complex_object_disclosure: data.complex_object_disclosure ?? null,
+            source_unmodified: data.source_unmodified ?? true,
+            attempt,
+            toolCallId,
+          };
+          this.transformDeliverables.push(rec);
+          if (isGateFail) {
+            this.writeGateFailuresByFile.set(key, prevFails + 1);
+            this.unresolvedWriteGateFailures.set(key, rec);
+          } else {
+            this.unresolvedWriteGateFailures.delete(key);
+          }
+        }
+        break;
+      }
+
       case "generate_report": {
         if (envelope.status === "ok") {
           const data = envelope.data as Partial<ExportDeliverableData> & { cancelled?: boolean };
@@ -703,6 +800,8 @@ export class SessionLedger {
       reconciliation_mismatches: snapshot.reconciliation_mismatches,
       ambiguity_points: snapshot.ambiguity_points,
       deliverables: [...this.deliverables],
+      transform_deliverables: this.transformDeliverables.map((r) => structuredClone(r)),
+      unresolved_write_gate_failures: this.getUnresolvedWriteGateFailures(),
       critic_verdicts: snapshot.critic_verdicts,
       critic_unresolved_conflict: snapshot.critic_unresolved_conflict,
       unverified_by_sql: snapshot.unverified_by_sql,

@@ -28,6 +28,8 @@ import {
   type SearchWorkbookData,
   type SearchWorkbookParams,
   type ToolEnvelope,
+  type TransformWorkbookData,
+  type TransformWorkbookParams,
   type UpdatePlanParams,
   type WorkbookEntryInfo,
 } from "../contracts.js";
@@ -165,6 +167,8 @@ export interface SheetLensRuntimeOptions {
   searchFoldAfterTurns?: number;
   searchMaxChars?: number;
   enablePlanTool?: boolean;
+  enableTransformTool?: boolean;
+  maxWriteRetries?: number;
   autoCompact?: boolean;
   autoCompactRatio?: number;
   thrashingRatio?: number;
@@ -293,6 +297,23 @@ export function formatAuditTrailerMarkdown(trailer: MechanicalAuditTrailer): str
     }
   }
 
+  if ((trailer.unresolved_write_gate_failures?.length ?? 0) > 0) {
+    lines.push("");
+    lines.push("> [!WARNING] WRITE_GATE_UNRESOLVED_FAILURE");
+    lines.push(
+      "> Derived Workbook Post-Write Gate still returned FAIL after bounded retries. Review the unresolved failures below before using any generated spreadsheet:",
+    );
+    for (const rec of trailer.unresolved_write_gate_failures) {
+      const failText =
+        rec.failures.length > 0
+          ? rec.failures.map((f) => `[${f.check_id}] ${f.message}`).join("; ")
+          : "Post-Write Gate failed";
+      lines.push(
+        `> - ${rec.filename} (attempt ${rec.attempt}, mode=${rec.write_mode_applied}, recalc=${rec.recalc_status}): ${failText}`,
+      );
+    }
+  }
+
   if (trailer.unverified_by_sql && trailer.touched_region_hazards.length > 0) {
     lines.push("- touched_region_hazards:");
     for (const h of trailer.touched_region_hazards) {
@@ -335,12 +356,15 @@ function resolveSafeMemoryDir(options: SheetLensRuntimeOptions, sessionDir: stri
  * manages token-aware compaction, rollout persistence, workbook memory, and
  * appends the mechanical Audit Trailer.
  */
+export const DEFAULT_MAX_WRITE_RETRIES = 2;
+
 export class SheetLensRuntime {
   readonly sessionId: string;
   readonly sessionDir: string;
   readonly workbookPath?: string;
   readonly mode: SheetLensRuntimeMode;
   readonly enablePlanTool: boolean;
+  readonly enableTransformTool: boolean;
   readonly enableMemory: boolean;
   readonly enablePlaybooks: boolean;
   readonly enableReportDesigner: boolean;
@@ -353,6 +377,7 @@ export class SheetLensRuntime {
   readonly sessionStore?: SessionStore;
 
   private readonly maxTurns: number;
+  private readonly maxWriteRetries: number;
   private readonly peekFoldAfterTurns: number;
   private readonly searchFoldAfterTurns: number;
   private readonly searchMaxChars: number;
@@ -407,6 +432,7 @@ export class SheetLensRuntime {
     this.mode =
       options.mode ?? (options.clarificationHandler.mode === "eval_auto" ? "eval" : "interactive");
     this.enablePlanTool = options.enablePlanTool ?? this.mode === "interactive";
+    this.enableTransformTool = options.enableTransformTool ?? this.mode === "interactive";
     this.enableMemory = options.enableMemory ?? this.mode === "interactive";
     this.enablePlaybooks = options.enablePlaybooks ?? this.mode === "interactive";
     this.enableReportDesigner = options.enableReportDesigner ?? this.mode === "interactive";
@@ -473,6 +499,7 @@ export class SheetLensRuntime {
     }
 
     this.maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
+    this.maxWriteRetries = options.maxWriteRetries ?? DEFAULT_MAX_WRITE_RETRIES;
     this.peekFoldAfterTurns = options.peekFoldAfterTurns ?? DEFAULT_PEEK_FOLD_AFTER_TURNS;
     this.searchFoldAfterTurns = options.searchFoldAfterTurns ?? this.peekFoldAfterTurns;
     this.searchMaxChars = options.searchMaxChars ?? DEFAULT_SEARCH_MAX_CHARS;
@@ -548,6 +575,7 @@ export class SheetLensRuntime {
       ledger: this.ledger,
       clarificationHandler: this.clarificationHandler,
       includePlanTool: this.enablePlanTool,
+      includeTransformTool: this.enableTransformTool,
       playbookRegistry: this.enablePlaybooks ? this.playbookRegistry : undefined,
       onPlaybookLoaded: async (doc) => {
         await this.recordPlaybookLoaded(doc, "tool");
@@ -1539,7 +1567,40 @@ export class SheetLensRuntime {
       }
     }
 
+    const extraFeedback: string[] = [];
+
+    if (
+      toolName === "transform_workbook" &&
+      envelope &&
+      (envelope.status === "soft_blocked" ||
+        (envelope.data as Partial<TransformWorkbookData> | undefined)?.post_write_gate?.status === "FAIL")
+    ) {
+      const p = (args ?? {}) as Partial<TransformWorkbookParams>;
+      const data = (envelope.data ?? {}) as Partial<TransformWorkbookData>;
+      const filename = data.filename ?? p.output_filename ?? "derived_workbook.xlsx";
+      const failCount = this.ledger.getWriteGateFailureCount(filename);
+      const retriesRemaining = Math.max(0, this.maxWriteRetries - (failCount - 1));
+      const failLines = (data.post_write_gate?.failures ?? []).map(
+        (f) => `- [${f.check_id}]${f.cells?.length ? ` (${f.cells.slice(0, 6).join(", ")})` : ""}: ${f.message}`,
+      );
+      if (retriesRemaining > 0) {
+        extraFeedback.push(
+          `[Post-Write Gate Auto-Repair Feedback: attempt ${failCount}/${this.maxWriteRetries + 1} FAILED for '${filename}' (${retriesRemaining} retry/retries remaining). Fix every failure below and re-run transform_workbook:]\n${failLines.join("\n")}`,
+        );
+      } else {
+        extraFeedback.push(
+          `[Post-Write Gate Auto-Repair Exhausted: attempt ${failCount}/${this.maxWriteRetries + 1} FAILED for '${filename}' (max_write_retries=${this.maxWriteRetries} reached). Do NOT call transform_workbook again for '${filename}'; disclose the unresolved Post-Write Gate failures honestly in your response.]\n${failLines.join("\n")}`,
+        );
+      }
+    }
+
     if (this.maxTurns >= 6 && this.turnCount >= this.maxTurns - 2) {
+      extraFeedback.push(
+        `[Turn Budget Warning: ${this.turnCount + 1}/${this.maxTurns} turns used. Stop further exploratory calls and write your complete, self-contained final answer with all verified numbers and [q_XX] citations on the next turn.]`,
+      );
+    }
+
+    if (extraFeedback.length > 0) {
       const existing = (result.content ?? [])
         .filter((c): c is { type: "text"; text: string } => c.type === "text" && typeof c.text === "string")
         .map((c) => c.text)
@@ -1548,7 +1609,7 @@ export class SheetLensRuntime {
         content: [
           {
             type: "text",
-            text: `${existing}\n[Turn Budget Warning: ${this.turnCount + 1}/${this.maxTurns} turns used. Stop further exploratory calls and write your complete, self-contained final answer with all verified numbers and [q_XX] citations on the next turn.]`,
+            text: `${existing}\n${extraFeedback.join("\n")}`,
           },
         ],
       };
@@ -1679,7 +1740,20 @@ export class SheetLensRuntime {
       return undefined;
     }
 
-    // (e) Unknown query_id guard for generate_report
+    // (e) Bounded Post-Write Gate retry cap for transform_workbook
+    if (toolName === "transform_workbook") {
+      const p = (args ?? {}) as Partial<TransformWorkbookParams>;
+      const failCount = this.ledger.getWriteGateFailureCount(p.output_filename);
+      if (failCount > this.maxWriteRetries) {
+        return {
+          block: true,
+          reason: `${ERROR_CODES.WRITE_RETRY_CAP_EXCEEDED}: transform_workbook for '${p.output_filename ?? "derived_workbook.xlsx"}' has exhausted max_write_retries=${this.maxWriteRetries} (${failCount} failed attempts). Stop retrying and report the unresolved Post-Write Gate failures honestly.`,
+        };
+      }
+      return undefined;
+    }
+
+    // (f) Unknown query_id guard for generate_report
     if (toolName === GENERATE_REPORT_TOOL_NAME) {
       const p = (args ?? {}) as Partial<GenerateReportParams>;
       const queryIds = Array.isArray(p.query_ids) ? p.query_ids : [];
