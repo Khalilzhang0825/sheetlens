@@ -92,6 +92,7 @@ export const INTERACTIVE_COMMUNICATION_GUIDANCE = `User-Facing Communication & F
 
 export type ThinkingLevelOption = ThinkingLevel | "auto";
 export type SheetLensRuntimeMode = "interactive" | "eval";
+export type SheetLensVerifyPolicy = "always" | "smart";
 
 export function resolveEffectiveThinkingLevel(
   requested: ThinkingLevelOption | undefined,
@@ -154,6 +155,7 @@ export interface SheetLensRuntimeOptions {
   getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
   supervisorOptions?: Omit<WorkerSupervisorOptions, "sessionDir" | "workbookPath">;
   verify?: boolean;
+  verifyPolicy?: SheetLensVerifyPolicy;
   maxCriticRetries?: number;
   criticModel?: Model<Api>;
   criticStreamFn?: StreamFn;
@@ -165,6 +167,7 @@ export interface SheetLensRuntimeOptions {
 
 export interface SheetLensRunOptions {
   verify?: boolean;
+  verifyPolicy?: SheetLensVerifyPolicy;
   maxCriticRetries?: number;
 }
 
@@ -317,6 +320,7 @@ export class SheetLensRuntime {
   private readonly autoCompactRatio: number;
   private readonly thrashingRatio: number;
   private readonly verify: boolean;
+  private readonly verifyPolicy: SheetLensVerifyPolicy;
   private readonly maxCriticRetries: number;
   private readonly primaryModel: Model<Api>;
   private readonly primaryStreamFn: StreamFn;
@@ -407,6 +411,7 @@ export class SheetLensRuntime {
     this.autoCompactRatio = options.autoCompactRatio ?? DEFAULT_AUTO_COMPACT_RATIO;
     this.thrashingRatio = options.thrashingRatio ?? DEFAULT_THRASHING_RATIO;
     this.verify = options.verify ?? false;
+    this.verifyPolicy = options.verifyPolicy ?? "always";
     this.maxCriticRetries = options.maxCriticRetries ?? DEFAULT_MAX_CRITIC_RETRIES;
 
     this.primaryModel = options.model ?? createPlaceholderModel();
@@ -584,9 +589,16 @@ export class SheetLensRuntime {
     const streamError = this.getLastStreamError();
 
     const shouldVerify = options?.verify ?? this.verify;
+    const verifyPolicy = options?.verifyPolicy ?? this.verifyPolicy;
     const maxRetries = Math.max(0, options?.maxCriticRetries ?? this.maxCriticRetries);
 
-    if (shouldVerify && !anyHitTurnCap && !streamError && !this.wasAborted) {
+    if (
+      shouldVerify &&
+      !anyHitTurnCap &&
+      !streamError &&
+      !this.wasAborted &&
+      this.shouldInvokeCritic(verifyPolicy)
+    ) {
       const criticOutcome = await this.runVerificationLoop(maxRetries);
       criticResults.push(...criticOutcome.criticResults);
       totalTurnCount += criticOutcome.extraTurns;
@@ -626,8 +638,15 @@ export class SheetLensRuntime {
     const streamError = this.getLastStreamError();
 
     const shouldVerify = options?.verify ?? false;
+    const verifyPolicy = options?.verifyPolicy ?? this.verifyPolicy;
     const maxRetries = Math.max(0, options?.maxCriticRetries ?? this.maxCriticRetries);
-    if (shouldVerify && !anyHitTurnCap && !streamError && !this.wasAborted) {
+    if (
+      shouldVerify &&
+      !anyHitTurnCap &&
+      !streamError &&
+      !this.wasAborted &&
+      this.shouldInvokeCritic(verifyPolicy)
+    ) {
       const criticOutcome = await this.runVerificationLoop(maxRetries);
       criticResults.push(...criticOutcome.criticResults);
       totalTurnCount += criticOutcome.extraTurns;
@@ -714,6 +733,39 @@ export class SheetLensRuntime {
       memAckMsg,
       ...current.slice(systemCount),
     ];
+  }
+
+  private shouldInvokeCritic(policy: SheetLensVerifyPolicy): boolean {
+    if (policy === "always") {
+      return true;
+    }
+    // Smart on-demand policy: invoke Independent Critic whenever any anomaly,
+    // override, mismatch, trap, hidden exclusion, multi-table join, or unverified-SQL risk is present.
+    const trailer = this.ledger.buildMechanicalAuditTrailer();
+    if (
+      trailer.unverified_by_sql ||
+      trailer.gate_overrides.length > 0 ||
+      trailer.reconciliation_mismatches.length > 0 ||
+      trailer.ambiguity_points.length > 0 ||
+      this.ledger.activeTables.size > 1
+    ) {
+      return true;
+    }
+    for (const tb of this.ledger.activeTables.values()) {
+      if (
+        tb.excluded_hidden_rows.length > 0 ||
+        tb.table_traps.length > 0 ||
+        tb.gate_verdicts.some((g) => g.verdict !== "PASS")
+      ) {
+        return true;
+      }
+    }
+    for (const q of this.ledger.executedQueries.values()) {
+      if (q.query_traps.length > 0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private async runVerificationLoop(maxRetries: number): Promise<{

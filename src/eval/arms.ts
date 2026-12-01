@@ -567,11 +567,12 @@ async function runSheetLensArm(
 }
 
 function isTransientZeroTokenError(res: ArmTaskResult): boolean {
-  if (!res.error || res.total_tokens !== 0 || res.answer_text.trim().length > 0) {
+  if (res.total_tokens !== 0 || res.answer_text.trim().length > 0) {
     return false;
   }
+  // Retry both explicit transient stream errors AND silent empty 0-token dropped streams (e.g. DeepSeek 10s empty EOF).
   // Never retry billing/auth errors such as 402 Insufficient Balance or 401 Unauthorized.
-  if (/\b(401|402|403)\b|insufficient_balance|invalid_api_key/i.test(res.error)) {
+  if (res.error && /\b(401|402|403)\b|insufficient_balance|invalid_api_key/i.test(res.error)) {
     return false;
   }
   return true;

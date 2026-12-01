@@ -667,6 +667,7 @@ export class WebSessionManager {
       clarificationHandler,
       maxTurns: this.options.maxTurns ?? DEFAULT_WEB_MAX_TURNS,
       verify,
+      verifyPolicy: "smart",
       supervisorOptions: this.options.supervisorOptions,
       onCriticEvent: (ev) => {
         sessionRef?.handleAgentEvent("critic", ev);
@@ -894,6 +895,7 @@ export class WebSessionManager {
       clarificationHandler,
       maxTurns: this.options.maxTurns ?? DEFAULT_WEB_MAX_TURNS,
       verify,
+      verifyPolicy: "smart",
       supervisorOptions: this.options.supervisorOptions,
       onCriticEvent: (ev) => {
         sessionRef?.handleAgentEvent("critic", ev);
