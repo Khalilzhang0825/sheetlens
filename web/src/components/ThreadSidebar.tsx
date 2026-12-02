@@ -117,7 +117,7 @@ export function ThreadSidebar({
     e.preventDefault();
     setDragOver(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      onUploadFiles(e.dataTransfer.files);
+      onUploadFiles(Array.from(e.dataTransfer.files));
     }
   };
 
@@ -201,8 +201,9 @@ export function ThreadSidebar({
               className="hidden"
               onChange={(e) => {
                 if (e.target.files && e.target.files.length > 0) {
-                  onUploadFiles(e.target.files);
+                  const picked = Array.from(e.target.files);
                   e.target.value = "";
+                  onUploadFiles(picked);
                 }
               }}
             />

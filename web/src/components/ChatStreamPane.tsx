@@ -422,9 +422,10 @@ export function ChatStreamPane({
                 className="hidden"
                 onChange={(e) => {
                   if (e.target.files && e.target.files.length > 0) {
-                    onUploadFiles(e.target.files);
+                    const picked = Array.from(e.target.files);
                     e.target.value = "";
                     setQuickInsertOpen(false);
+                    onUploadFiles(picked);
                   }
                 }}
               />

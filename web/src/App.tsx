@@ -201,10 +201,12 @@ export function App() {
   };
 
   const handleUploadFiles = async (files: FileList | File[]) => {
+    const fileArray = Array.from(files);
+    if (fileArray.length === 0) return;
     setUploading(true);
     try {
       const sid = await ensureSession();
-      const res = await uploadWorkbooks(sid, files, settings.accessToken);
+      const res = await uploadWorkbooks(sid, fileArray, settings.accessToken);
       setWorkbooks(res.workbooks);
       setActiveTab("source");
       await refreshSessions();
@@ -322,15 +324,13 @@ export function App() {
         },
         (frame) => {
           if (frame.event === "message_update") {
+            const actor = String(frame.data.actor ?? "analyst");
+            if (actor !== "analyst") return;
             const fullText = String(frame.data.fullText ?? "");
+            if (!fullText) return;
             setMessages((prev) => {
-              const idx = prev.findIndex((m) => m.id === assistantMsgId);
-              if (idx === -1) {
-                return [...prev, { id: assistantMsgId, role: "assistant", text: fullText }];
-              }
-              const next = [...prev];
-              next[idx] = { ...next[idx], text: fullText };
-              return next;
+              const withoutCurrent = prev.filter((m) => m.id !== assistantMsgId);
+              return [...withoutCurrent, { id: assistantMsgId, role: "assistant", text: fullText }];
             });
           } else if (frame.event === "tool_execution_start") {
             const toolName = String(frame.data.toolName ?? "tool");
@@ -364,6 +364,13 @@ export function App() {
             const delivs = (frame.data.deliverables as DeliverableEntry[] | undefined) ?? [];
             const wbs = frame.data.workbooks as WorkbookEntry[] | undefined;
             const trailer = frame.data.auditTrailer as AuditTrailerView | undefined;
+            const finalAnswer = typeof frame.data.answerText === "string" ? frame.data.answerText : "";
+            if (finalAnswer.trim()) {
+              setMessages((prev) => {
+                const withoutCurrent = prev.filter((m) => m.id !== assistantMsgId);
+                return [...withoutCurrent, { id: assistantMsgId, role: "assistant", text: finalAnswer }];
+              });
+            }
             setDeliverables(delivs);
             if (wbs && wbs.length > 0) setWorkbooks(wbs);
             if (trailer) setAuditTrailer(trailer);

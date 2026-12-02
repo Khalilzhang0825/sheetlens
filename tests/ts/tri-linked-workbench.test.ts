@@ -783,4 +783,26 @@ describe("Ticket 08 — Frontend State, Tri-Linked Linkage, Formula Inspector, S
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("snapshots live DOM FileList via Array.from before resetting input.value or awaiting session creation", () => {
+    const sidebarSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "web/src/components/ThreadSidebar.tsx"),
+      "utf8",
+    );
+    const chatSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "web/src/components/ChatStreamPane.tsx"),
+      "utf8",
+    );
+    const appSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "web/src/App.tsx"),
+      "utf8",
+    );
+    expect(sidebarSrc).not.toContain("onUploadFiles(e.target.files)");
+    expect(sidebarSrc).not.toContain("onUploadFiles(e.dataTransfer.files)");
+    expect(chatSrc).not.toContain("onUploadFiles(e.target.files)");
+    expect(appSrc).toContain("const fileArray = Array.from(files);");
+    // Ensure Independent Critic message_update events never overwrite the analyst answer bubble
+    expect(appSrc).toContain('if (actor !== "analyst") return;');
+    expect(appSrc).toContain('typeof frame.data.answerText === "string"');
+  });
 });
