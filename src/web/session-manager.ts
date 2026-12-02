@@ -655,6 +655,16 @@ export class WebSessionManager {
       if (d.format === "html_report" && d.artifact_path && fs.existsSync(d.artifact_path)) {
         try {
           const rawHtml = fs.readFileSync(d.artifact_path, "utf8");
+          // Skip v2 Report Designer executive HTML reports: they already carry a clean,
+          // collapsible provenance drawer and must stay lightweight & executive-ready
+          // without appending raw developer tool traces.
+          const isV2CustomReport =
+            rawHtml.includes('id="sheetlens-design-plan"') ||
+            rawHtml.includes("data-query-ref=") ||
+            rawHtml.includes("sheetlens-provenance-drawer");
+          if (isV2CustomReport) {
+            continue;
+          }
           const enriched = injectTraceReplayIntoHtml(rawHtml, session.traceEvents);
           fs.writeFileSync(d.artifact_path, enriched, "utf8");
         } catch (err) {
