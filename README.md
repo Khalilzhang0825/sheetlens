@@ -13,8 +13,8 @@
 
 | 使用方式 | 适用人群 | 数据位置 | 启动 / 入口 |
 | --- | --- | --- | --- |
-| **1. 🇨🇳 国内免 VPN 在线体验（魔搭 ModelScope 创空间）** | 国内朋友、运营/财务直接尝鲜，零安装 | 访客隔离云端（Key 仅存浏览器，关页即焚） | 即将上线 · 1 命令部署见 [`deploy/modelscope/README.md`](./deploy/modelscope/README.md) & [`docs/DEPLOY_PUBLIC_BYOK.md`](./docs/DEPLOY_PUBLIC_BYOK.md) |
-| **2. 🌍 海外免费在线体验（Hugging Face Spaces）** | 全球开发者、海外访客（免费 2 核 16GB + LibreOffice） | 访客隔离云端（Key 仅存浏览器，关页即焚） | 即将上线 · 1 命令部署见 [`deploy/huggingface/README.md`](./deploy/huggingface/README.md) & [`scripts/deploy-space.sh`](./scripts/deploy-space.sh) |
+| **1. 🇨🇳 国内免 VPN 在线体验（魔搭 ModelScope 创空间）** | 国内朋友、运营/财务直接尝鲜，零安装（免费 2 核 8GB + LibreOffice） | 访客隔离云端（Key 仅存浏览器，关页即焚） | 👉 **[立即在线体验](https://modelscope.cn/studios/Khalilzhang0825/sheetlens)** · 同步脚本 [`scripts/deploy-space.sh`](./scripts/deploy-space.sh) |
+| **2. 🌍 海外在线部署（Hugging Face Spaces / Render / Fly.io）** | 全球开发者、自建公网 BYOK 站（注：HF Docker Space 需 PRO，Render/Fly.io 开箱即用） | 访客隔离云端（Key 仅存浏览器，关页即焚） | 一键配置 [`deploy/huggingface/README.md`](./deploy/huggingface/README.md) · [`render.yaml`](./render.yaml) · [`fly.toml`](./fly.toml) |
 | **3. 💻 本地桌面端应用（数据 100% 不出本机）** | 企业财务/敏感数据岗位，完全免 VPN | **100% 本地硬盘**（`~/.sheetlens/sessions`） | 下载仓库后 **macOS 双击 [`Start-SheetLens.command`](./Start-SheetLens.command)** / **Windows 双击 [`Start-SheetLens.bat`](./Start-SheetLens.bat)**，或运行 `npm run desktop`（独立无边框桌面窗口启动） |
 | **4. 🐳 Docker 一键自托管 / 开发者源码模式** | 团队内网部署、二次开发、CLI 批处理 | 自有服务器 / 本机 | `docker compose up --build -d`（自带 LibreOffice + Noto 中文字体），或 `npm run web` / `npm run cli` |
 
