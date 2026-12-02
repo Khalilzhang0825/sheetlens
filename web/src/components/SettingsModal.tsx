@@ -77,6 +77,7 @@ export function SettingsModal({
           : `${res.errorCode ? `[${res.errorCode}] ` : ""}${res.message}`,
       });
     } catch (err) {
+      console.error("[SheetLens UI] Provider connectivity test failed:", err);
       setTestState({
         status: "err",
         msg: err instanceof Error ? err.message : String(err),
@@ -345,7 +346,33 @@ export function SettingsModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end border-t border-stone-200 bg-stone-50 px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 bg-stone-50 px-5 py-3">
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-stone-500">
+            {health && (
+              <>
+                <span
+                  className={`rounded-full px-2 py-0.5 ${
+                    health.libreoffice.available
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-stone-200 text-stone-600"
+                  }`}
+                >
+                  {health.libreoffice.available
+                    ? locale === "zh"
+                      ? "公式自动重算：已就绪"
+                      : "Formula Recalc: Ready"
+                    : locale === "zh"
+                      ? "公式重算：Excel 打开时自动计算"
+                      : "Formula Recalc: On Excel Open"}
+                </span>
+                <span className="rounded-full bg-stone-200 px-2 py-0.5 text-stone-600">
+                  {locale === "zh"
+                    ? `中文字体：${health.cjkFonts.available ? "已就绪" : "回退"}`
+                    : `CJK Fonts: ${health.cjkFonts.available ? "OK" : "Fallback"}`}
+                </span>
+              </>
+            )}
+          </div>
           <button
             type="button"
             onClick={onClose}

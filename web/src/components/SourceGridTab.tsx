@@ -418,7 +418,7 @@ export function SourceGridTab({
                   >
                     <td
                       onClick={() => handleRowSelect(rowObj)}
-                      title="Click row to ask AI"
+                      title={locale === "zh" ? "点击整行向 AI 提问" : "Click row to ask AI"}
                       className={`cursor-pointer border-b border-r border-stone-200 px-2 py-1 text-center ${rowGutterClass}`}
                     >
                       <span>{rowObj.row}</span>
@@ -507,6 +507,15 @@ export function SourceGridTab({
           <div className="p-6 text-center text-xs text-stone-400">Empty sheet</div>
         )}
       </div>
+
+      {/* Subtle interaction hint when no cells selected */}
+      {!activeSelectionChip && slice && slice.rows.length > 0 && (
+        <div className="border-t border-stone-100 bg-stone-50/70 px-3 py-1.5 text-[11px] text-stone-400">
+          {locale === "zh"
+            ? "💡 提示：点击任意单元格或拖动框选区域，可直接针对该处数据向 AI 提问。"
+            : "Tip: click a row or drag across cells to ask AI directly about that range."}
+        </div>
+      )}
 
       {/* Floating Grid-to-Chat Action Pill */}
       {activeSelectionChip && (

@@ -146,7 +146,7 @@ export function AuditRiskTab({
           <h3 className="text-xs font-semibold text-stone-900">{t(locale, "audit.criticVerdict")}</h3>
           {latestCritic ? (
             <span
-              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                 latestCritic.status === "PASS"
                   ? "bg-emerald-100 text-emerald-800"
                   : latestCritic.status === "WARN"
@@ -154,7 +154,17 @@ export function AuditRiskTab({
                     : "bg-rose-100 text-rose-800"
               }`}
             >
-              {latestCritic.status} · #{latestCritic.attempt}
+              {latestCritic.status === "PASS"
+                ? locale === "zh"
+                  ? "✓ 核验通过"
+                  : "✓ Verified"
+                : latestCritic.status === "WARN"
+                  ? locale === "zh"
+                    ? "⚠ 需复查"
+                    : "⚠ Warning"
+                  : locale === "zh"
+                    ? "✕ 发现偏差"
+                    : "✕ Mismatch"}
             </span>
           ) : (
             <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] text-stone-500">
@@ -269,29 +279,78 @@ export function AuditRiskTab({
             {locale === "zh" ? "暂无已生成的交付文件。" : "No deliverables generated yet."}
           </p>
         ) : (
-          <ul className="mt-2.5 space-y-1.5">
-            {deliverables.map((d) => (
-              <li
-                key={d.filename}
-                className="flex items-center justify-between gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-2"
-              >
-                <div className="min-w-0">
-                  <div className="truncate font-mono text-[11px] font-medium text-stone-900">
-                    {d.filename}
-                  </div>
-                  <div className="text-[10px] text-stone-500">{d.format}</div>
-                </div>
-                {sessionId && (
-                  <a
-                    href={`/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(d.filename)}?download=1`}
-                    className="shrink-0 rounded bg-stone-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-stone-700"
-                  >
-                    {locale === "zh" ? "下载" : "Download"}
-                  </a>
+          (() => {
+            const isMeta = (name: string) =>
+              name.toLowerCase().endsWith(".diff.json") || /^probe\d*\./i.test(name);
+            const mainFiles = deliverables.filter((d) => !isMeta(d.filename));
+            const techFiles = deliverables.filter((d) => isMeta(d.filename));
+            const fileBadge = (name: string) => {
+              const l = name.toLowerCase();
+              if (l.endsWith(".xlsx") || l.endsWith(".xlsm"))
+                return locale === "zh" ? "Excel 成品表" : "Excel Workbook";
+              if (l.endsWith(".html")) return locale === "zh" ? "离线分析报告" : "HTML Report";
+              if (l.endsWith(".csv")) return locale === "zh" ? "CSV 数据表" : "CSV Table";
+              return locale === "zh" ? "附件" : "File";
+            };
+            return (
+              <div className="mt-2.5 space-y-2.5">
+                {mainFiles.length > 0 && (
+                  <ul className="space-y-1.5">
+                    {mainFiles.map((d) => (
+                      <li
+                        key={d.filename}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-stone-200 bg-stone-50/80 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium text-stone-900">
+                            {d.filename}
+                          </div>
+                          <div className="text-[10px] text-stone-500">{fileBadge(d.filename)}</div>
+                        </div>
+                        {sessionId && (
+                          <a
+                            href={`/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(d.filename)}?download=1`}
+                            className="shrink-0 rounded-lg bg-stone-900 px-3 py-1 text-[11px] font-medium text-white hover:bg-stone-700"
+                          >
+                            {locale === "zh" ? "下载" : "Download"}
+                          </a>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
                 )}
-              </li>
-            ))}
-          </ul>
+                {techFiles.length > 0 && (
+                  <details className="rounded-lg border border-stone-200/80 bg-stone-50/60 px-3 py-2">
+                    <summary className="cursor-pointer text-[11px] font-medium text-stone-500 select-none hover:text-stone-800">
+                      {locale === "zh"
+                        ? `查看中间产物与技术附件 (${techFiles.length})`
+                        : `Technical & intermediate files (${techFiles.length})`}
+                    </summary>
+                    <ul className="mt-2 space-y-1">
+                      {techFiles.map((d) => (
+                        <li
+                          key={d.filename}
+                          className="flex items-center justify-between gap-2 rounded-md bg-white px-2.5 py-1.5 ring-1 ring-stone-200/70"
+                        >
+                          <span className="truncate font-mono text-[11px] text-stone-600">
+                            {d.filename}
+                          </span>
+                          {sessionId && (
+                            <a
+                              href={`/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(d.filename)}?download=1`}
+                              className="shrink-0 text-[11px] font-medium text-stone-700 hover:underline"
+                            >
+                              {locale === "zh" ? "下载" : "Download"}
+                            </a>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </div>
+            );
+          })()
         )}
       </section>
     </div>

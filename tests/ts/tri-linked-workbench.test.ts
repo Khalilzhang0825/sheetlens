@@ -804,5 +804,17 @@ describe("Ticket 08 — Frontend State, Tri-Linked Linkage, Formula Inspector, S
     // Ensure Independent Critic message_update events never overwrite the analyst answer bubble
     expect(appSrc).toContain('if (actor !== "analyst") return;');
     expect(appSrc).toContain('typeof frame.data.answerText === "string"');
+    // Ensure consumer-friendly UX upgrades: RichMarkdown, IME composition guard, collapsible tool steps
+    expect(chatSrc).toContain("RichMarkdown");
+    expect(chatSrc).toContain("e.nativeEvent.isComposing");
+    expect(chatSrc).toContain("groupTimelineItems");
+
+    // Regression guard: RichMarkdown must never infinite-loop on partial streaming prefixes like "##" or "#####"
+    const mdSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "web/src/lib/markdown.tsx"),
+      "utf8",
+    );
+    expect(mdSrc).not.toContain('!lines[i].trim().startsWith("#")');
+    expect(mdSrc).toContain("if (paraLines.length === 0)");
   });
 });

@@ -36,14 +36,17 @@ export function DerivedGridTab({
   onPromotedWorkbooks,
   onJumpToSourceCoord,
 }: DerivedGridTabProps) {
-  const spreadsheetDeliverables = useMemo(
-    () =>
-      deliverables.filter((d) => {
-        const lower = d.filename.toLowerCase();
-        return lower.endsWith(".xlsx") || lower.endsWith(".xlsm") || lower.endsWith(".csv");
-      }),
-    [deliverables],
-  );
+  const spreadsheetDeliverables = useMemo(() => {
+    const all = deliverables.filter((d) => {
+      const lower = d.filename.toLowerCase();
+      return lower.endsWith(".xlsx") || lower.endsWith(".xlsm") || lower.endsWith(".csv");
+    });
+    // Put real output workbooks ahead of scratch probe*.xlsx files
+    const isScratch = (name: string) => /^probe\d*\./i.test(name);
+    const primary = all.filter((d) => !isScratch(d.filename));
+    const scratch = all.filter((d) => isScratch(d.filename));
+    return [...primary, ...scratch];
+  }, [deliverables]);
 
   const [selectedFile, setSelectedFile] = useState<string>("");
   const [selectedSheet, setSelectedSheet] = useState<string>("");
@@ -69,7 +72,9 @@ export function DerivedGridTab({
       return;
     }
     if (!selectedFile || !spreadsheetDeliverables.some((d) => d.filename === selectedFile)) {
-      const latest = spreadsheetDeliverables[spreadsheetDeliverables.length - 1];
+      const primary = spreadsheetDeliverables.filter((d) => !/^probe\d*\./i.test(d.filename));
+      const pool = primary.length > 0 ? primary : spreadsheetDeliverables;
+      const latest = pool[pool.length - 1];
       setSelectedFile(latest.filename);
       setSelectedSheet("");
       setOffset(0);
@@ -187,6 +192,7 @@ export function DerivedGridTab({
         );
       }
     } catch (err) {
+      console.error("[SheetLens UI] Failed to promote deliverable:", err);
       setPromoteFeedback(err instanceof Error ? err.message : String(err));
     } finally {
       setPromoting(false);
@@ -203,15 +209,18 @@ export function DerivedGridTab({
 
   const recalcBadge =
     grid?.recalc_status === "recalculated_verified" ? (
-      <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 ring-1 ring-emerald-300">
-        ✓ {t(locale, "derived.recalcVerified")}
+      <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+        ✓ {locale === "zh" ? "公式已校验" : "Formulas Verified"}
       </span>
     ) : grid?.recalc_status === "static_only_uncached" ? (
-      <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900 ring-1 ring-amber-300">
-        ⚠ {t(locale, "derived.staticUncached")}
+      <span
+        title={t(locale, "derived.staticUncached")}
+        className="rounded-full bg-amber-100/90 px-2.5 py-0.5 text-[10px] font-medium text-amber-900"
+      >
+        ✓ {locale === "zh" ? "含真公式 · Excel 打开自动算" : "Live Formulas · Opens in Excel"}
       </span>
     ) : (
-      <span className="rounded bg-stone-200 px-2 py-0.5 text-[10px] font-medium text-stone-700">
+      <span className="rounded-full bg-stone-200 px-2.5 py-0.5 text-[10px] font-medium text-stone-700">
         {t(locale, "derived.noFormulas")}
       </span>
     );
@@ -335,26 +344,17 @@ export function DerivedGridTab({
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-3 font-sans text-[11px]">
-              <span>
-                {t(locale, "derived.recalcValue")}:{" "}
-                <strong className="font-mono text-white">
-                  {inspected.cachedValue === null || inspected.cachedValue === undefined
-                    ? "— (uncached)"
-                    : String(inspected.cachedValue)}
-                </strong>
-              </span>
-              <span
-                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                  inspected.recalcStatus === "recalculated_verified"
-                    ? "bg-emerald-700 text-emerald-50"
-                    : inspected.recalcStatus === "static_only_uncached"
-                      ? "bg-amber-600 text-amber-50"
-                      : "bg-stone-700 text-stone-300"
-                }`}
-              >
-                {inspected.recalcStatus}
-              </span>
+            <div className="flex items-center gap-2 font-sans text-[11px]">
+              {inspected.cachedValue !== null && inspected.cachedValue !== undefined ? (
+                <span>
+                  {locale === "zh" ? "计算结果" : "Value"}:{" "}
+                  <strong className="font-mono text-white">{String(inspected.cachedValue)}</strong>
+                </span>
+              ) : inspected.isFormula ? (
+                <span className="rounded bg-stone-700/90 px-2 py-0.5 text-[10px] text-amber-200">
+                  {locale === "zh" ? "用 Excel / WPS 打开后自动显示结果" : "Calculates automatically in Excel"}
+                </span>
+              ) : null}
             </div>
           </div>
         ) : (
@@ -524,18 +524,30 @@ export function DerivedGridTab({
                     {t(locale, "derived.calibers")}
                   </div>
                   <ul className="mt-1.5 space-y-1 text-[11px]">
-                    {diff.caliber_comparisons.map((c, i) => (
-                      <li key={i} className="flex items-center justify-between gap-2">
-                        <span className="truncate text-stone-700">{c.label}</span>
-                        <span
-                          className={`font-mono font-semibold ${
-                            c.matched ? "text-emerald-700" : "text-rose-700"
-                          }`}
-                        >
-                          {c.derived_value ?? "—"} ({c.matched ? "✓" : `Δ ${c.delta ?? "?"}`})
-                        </span>
-                      </li>
-                    ))}
+                    {diff.caliber_comparisons.map((c, i) => {
+                      const pendingExcel =
+                        !c.matched &&
+                        (c.derived_value === null || c.derived_value === undefined) &&
+                        grid?.recalc_status === "static_only_uncached";
+                      return (
+                        <li key={i} className="flex items-center justify-between gap-2">
+                          <span className="truncate text-stone-700">{c.label}</span>
+                          {pendingExcel ? (
+                            <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-500">
+                              {locale === "zh" ? "待 Excel 重算" : "Pending Excel"}
+                            </span>
+                          ) : (
+                            <span
+                              className={`font-mono font-semibold ${
+                                c.matched ? "text-emerald-700" : "text-rose-700"
+                              }`}
+                            >
+                              {c.derived_value ?? "—"} ({c.matched ? "✓" : `Δ ${c.delta ?? "?"}`})
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               )}

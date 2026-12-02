@@ -98,6 +98,7 @@ export function ReportPreviewPane({
           : `Rolled back active report to v${selectedVersion} (zero LLM calls)`,
       );
     } catch (err) {
+      console.error("[SheetLens UI] Failed to rollback report version:", err);
       setStatusNote(err instanceof Error ? err.message : String(err));
     } finally {
       setRollingBack(false);
@@ -113,8 +114,11 @@ export function ReportPreviewPane({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 bg-stone-50/70 px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-stone-900">{t(locale, "report.title")}</span>
-          <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-700 ring-1 ring-emerald-200">
-            sandbox={REPORT_IFRAME_SANDBOX}
+          <span
+            title={`sandbox=${REPORT_IFRAME_SANDBOX}`}
+            className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700"
+          >
+            🔒 {locale === "zh" ? "离线安全预览" : "Isolated Preview"}
           </span>
 
           {reportVersions.length > 0 && (

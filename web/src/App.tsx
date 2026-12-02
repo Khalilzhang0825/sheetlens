@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   abortSessionTurn,
   applySessionRecipe,
@@ -49,6 +49,20 @@ import { SettingsModal } from "./components/SettingsModal";
 import { SourceGridTab } from "./components/SourceGridTab";
 import { ThreadSidebar } from "./components/ThreadSidebar";
 
+function buildAutoSessionTitle(files?: File[], prompt?: string, locale: UiLocale = "zh"): string {
+  if (files && files.length > 0) {
+    const names = files.map((f) => f.name).filter(Boolean);
+    if (names.length === 1) return names[0];
+    if (names.length === 2) return `${names[0]} + ${names[1]}`;
+    return `${names[0]} 等 ${names.length} 张表`;
+  }
+  if (prompt && prompt.trim()) {
+    const compact = prompt.trim().replace(/\s+/g, " ");
+    return compact.length > 26 ? `${compact.slice(0, 26)}…` : compact;
+  }
+  return locale === "zh" ? "新表格分析" : "New Analysis";
+}
+
 export function App() {
   const [settings, setSettings] = useState<ByokSettings>(() => loadByokSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -68,6 +82,7 @@ export function App() {
   const [selectedReport, setSelectedReport] = useState<string | null>(null);
   const [reportHtml, setReportHtml] = useState("");
   const [activeTab, setActiveTab] = useState<RightInspectorTab>("source");
+  const [rightPaneOpen, setRightPaneOpen] = useState(false);
   const [sourceHighlight, setSourceHighlight] = useState<SourceGridHighlightState | null>(null);
   const [highlightedQueryId, setHighlightedQueryId] = useState<string | null>(null);
   const [selectionChips, setSelectionChips] = useState<GridSelectionChip[]>([]);
@@ -96,32 +111,45 @@ export function App() {
     }
   }, [settings.accessToken]);
 
+  const activeSessionTitle = useMemo(() => {
+    if (!activeSessionId) return undefined;
+    const found = sessions.find((s) => s.sessionId === activeSessionId);
+    const raw = (found?.title || "").trim();
+    if (raw && raw !== "New Workbook Session") return raw;
+    if (workbooks.length === 1) return workbooks[0].filename;
+    if (workbooks.length > 1) return `${workbooks[0].filename} + ${workbooks[1].filename}`;
+    return found?.workbookName || undefined;
+  }, [activeSessionId, sessions, workbooks]);
+
   const loadSession = useCallback(
     async (sessionId: string) => {
       setActiveSessionId(sessionId);
       setHighlightedQueryId(null);
       setSourceHighlight(null);
+      setSelectionChips([]);
+      setActivePlaybooks([]);
       try {
         const snap = await fetchSessionSnapshot(sessionId, settings.accessToken);
-        setWorkbooks(snap.workbooks ?? []);
+        const wbs = snap.workbooks ?? [];
+        const delivs = snap.deliverables ?? [];
+        setWorkbooks(wbs);
         setTables(snap.ledger?.tables ?? {});
         setAuditTrailer(snap.auditTrailer ?? null);
         setCriticVerdicts(snap.ledger?.criticVerdicts ?? snap.auditTrailer?.critic_verdicts ?? []);
-        setDeliverables(snap.deliverables ?? []);
+        setDeliverables(delivs);
         setReportVersions(snap.reportVersions ?? []);
         setActiveReportVersion(snap.activeReportVersion ?? null);
         setReferenceStyle(snap.referenceStyle ?? null);
         setActiveRecipe(snap.activeRecipe ?? null);
         setRecipeDrift(snap.recipeDrift ?? null);
         setPendingClarification(snap.pendingClarification ?? null);
+        setRightPaneOpen(wbs.length > 0 || delivs.length > 0);
         if (snap.answerText) {
           setMessages([{ id: `snap-${sessionId}`, role: "assistant", text: snap.answerText }]);
         } else {
           setMessages([]);
         }
-        const firstHtml = (snap.deliverables ?? []).find((d) =>
-          d.filename.toLowerCase().endsWith(".html"),
-        );
+        const firstHtml = delivs.find((d) => d.filename.toLowerCase().endsWith(".html"));
         if (firstHtml) {
           setSelectedReport(firstHtml.filename);
           const html = await fetchArtifactText(sessionId, firstHtml.filename, settings.accessToken);
@@ -131,6 +159,7 @@ export function App() {
           setReportHtml("");
         }
       } catch (err) {
+        console.error("[SheetLens UI] Failed to load session:", err);
         setMessages([
           {
             id: `err-${Date.now()}`,
@@ -150,9 +179,10 @@ export function App() {
     void refreshSessions();
   }, [refreshSessions]);
 
-  const ensureSession = async (): Promise<string> => {
+  const ensureSession = async (initialTitle?: string): Promise<string> => {
     if (activeSessionId) return activeSessionId;
-    const { sessionId } = await createEmptySession("New Workbook Session", settings.accessToken);
+    const title = initialTitle || (locale === "zh" ? "新表格分析" : "New Analysis");
+    const { sessionId } = await createEmptySession(title, settings.accessToken);
     setActiveSessionId(sessionId);
     setWorkbooks([]);
     setTables({});
@@ -168,7 +198,8 @@ export function App() {
 
   const handleCreateSession = async () => {
     try {
-      const { sessionId } = await createEmptySession("New Workbook Session", settings.accessToken);
+      const title = locale === "zh" ? "新表格分析" : "New Analysis";
+      const { sessionId } = await createEmptySession(title, settings.accessToken);
       setActiveSessionId(sessionId);
       setWorkbooks([]);
       setTables({});
@@ -185,11 +216,14 @@ export function App() {
       setSourceHighlight(null);
       setHighlightedQueryId(null);
       setSelectionChips([]);
+      setActivePlaybooks([]);
       setMessages([]);
       setPendingClarification(null);
       setActiveTab("source");
+      setRightPaneOpen(false);
       await refreshSessions();
     } catch (err) {
+      console.error("[SheetLens UI] Failed to create session:", err);
       setMessages([
         {
           id: `err-${Date.now()}`,
@@ -205,12 +239,14 @@ export function App() {
     if (fileArray.length === 0) return;
     setUploading(true);
     try {
-      const sid = await ensureSession();
+      const sid = await ensureSession(buildAutoSessionTitle(fileArray, undefined, locale));
       const res = await uploadWorkbooks(sid, fileArray, settings.accessToken);
       setWorkbooks(res.workbooks);
       setActiveTab("source");
+      setRightPaneOpen(true);
       await refreshSessions();
     } catch (err) {
+      console.error("[SheetLens UI] Workbook upload failed:", err);
       setMessages((prev) => [
         ...prev,
         {
@@ -281,6 +317,7 @@ export function App() {
     async (queryId: string) => {
       setHighlightedQueryId(queryId);
       setActiveTab("source");
+      setRightPaneOpen(true);
       if (!activeSessionId) return;
       try {
         const prov = await fetchQueryProvenance(activeSessionId, queryId, settings.accessToken);
@@ -296,6 +333,7 @@ export function App() {
   const handleJumpToSourceCoord = useCallback((coord: SourceCellCoord, label?: string) => {
     setSourceHighlight(resolveReconJump(coord, label));
     setActiveTab("source");
+    setRightPaneOpen(true);
   }, []);
 
   const handleAddSelectionChip = useCallback((chip: GridSelectionChip) => {
@@ -303,7 +341,7 @@ export function App() {
   }, []);
 
   const handleSendMessage = async (prompt: string) => {
-    const sid = await ensureSession();
+    const sid = await ensureSession(buildAutoSessionTitle(undefined, prompt, locale));
     const userMsgId = `user-${Date.now()}`;
     const assistantMsgId = `asst-${Date.now()}`;
     setMessages((prev) => [...prev, { id: userMsgId, role: "user", text: prompt }]);
@@ -385,8 +423,15 @@ export function App() {
               .catch((e) => console.warn("[SheetLens UI] Post-turn snapshot refresh failed:", e));
 
             const htmlDoc = [...delivs].reverse().find((d) => d.filename.toLowerCase().endsWith(".html"));
+            const spreadsheetDoc = [...delivs].reverse().find((d) => {
+              const l = d.filename.toLowerCase();
+              return l.endsWith(".xlsx") || l.endsWith(".xlsm") || l.endsWith(".csv");
+            });
+
             if (htmlDoc) {
               setSelectedReport(htmlDoc.filename);
+              setActiveTab("report");
+              setRightPaneOpen(true);
               void fetchArtifactText(sid, htmlDoc.filename, settings.accessToken)
                 .then(setReportHtml)
                 .catch((e) => console.warn("[SheetLens UI] Could not load report:", e));
@@ -396,6 +441,9 @@ export function App() {
                   setActiveReportVersion(rv.activeVersion);
                 })
                 .catch((e) => console.warn("[SheetLens UI] Could not load report versions:", e));
+            } else if (spreadsheetDoc) {
+              setActiveTab("derived");
+              setRightPaneOpen(true);
             }
           }
         },
@@ -403,6 +451,7 @@ export function App() {
       );
     } catch (err) {
       if ((err as Error)?.name !== "AbortError") {
+        console.error("[SheetLens UI] Chat turn failed:", err);
         setMessages((prev) => [
           ...prev,
           {
@@ -425,6 +474,7 @@ export function App() {
       await submitClarification(activeSessionId, optionId, note, settings.accessToken);
       setPendingClarification(null);
     } catch (err) {
+      console.error("[SheetLens UI] Failed to submit clarification:", err);
       setMessages((prev) => [
         ...prev,
         {
@@ -448,9 +498,10 @@ export function App() {
     return l.endsWith(".xlsx") || l.endsWith(".xlsm") || l.endsWith(".csv");
   }).length;
   const htmlCount = deliverables.filter((d) => d.filename.toLowerCase().endsWith(".html")).length;
+  const userDeliverableCount = derivedCount + htmlCount;
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-stone-50">
+    <div className="flex h-screen w-screen overflow-hidden bg-[#fafaf9]">
       <ThreadSidebar
         sessions={sessions}
         activeSessionId={activeSessionId}
@@ -471,16 +522,20 @@ export function App() {
       />
 
       <ChatStreamPane
+        sessionTitle={activeSessionTitle}
         messages={messages}
         pendingClarification={pendingClarification}
         streaming={streaming}
         uploading={uploading}
         workbooks={workbooks}
+        deliverableCount={userDeliverableCount}
+        rightPaneOpen={rightPaneOpen}
         settings={settings}
         reasoningEffort={reasoningEffort}
         verifyPolicy={verifyPolicy}
         selectionChips={selectionChips}
         activePlaybooks={activePlaybooks}
+        onToggleRightPane={() => setRightPaneOpen((v) => !v)}
         onTogglePlaybook={(id) =>
           setActivePlaybooks((prev) =>
             prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id],
@@ -503,117 +558,119 @@ export function App() {
         onAbort={handleAbort}
       />
 
-      {/* Right 4-Tab Tri-Linked Inspector */}
-      <section className="flex h-full w-[46%] min-w-[400px] flex-col border-l border-stone-200 bg-white">
-        <nav
-          aria-label="Tri-Linked Inspector Tabs"
-          className="flex items-center justify-between border-b border-stone-200 bg-stone-100/80 px-2 pt-1.5"
-        >
-          <div className="flex items-center">
-            {(
-              [
-                { id: "source", label: t(locale, "tab.sourceGrid"), badge: workbooks.length },
-                { id: "derived", label: t(locale, "tab.derivedGrid"), badge: derivedCount },
-                {
-                  id: "report",
-                  label: t(locale, "tab.reportPreview"),
-                  badge: reportVersions.length || htmlCount,
-                },
-                { id: "audit", label: t(locale, "tab.auditRisk"), badge: criticVerdicts.length },
-              ] as const
-            ).map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`flex items-center gap-1.5 rounded-t-lg border-x border-t px-3 py-2 text-xs font-medium transition ${
-                    active
-                      ? "border-stone-200 bg-white text-stone-900"
-                      : "border-transparent text-stone-500 hover:text-stone-800"
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  {tab.badge > 0 && (
-                    <span className="rounded-full bg-stone-200 px-1.5 py-0.5 text-[10px] font-semibold text-stone-700">
-                      {tab.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+      {/* Adaptive Claude/ChatGPT-Canvas Style Right Inspector */}
+      {rightPaneOpen && (
+        <section className="flex h-full w-[46%] min-w-[400px] flex-col border-l border-stone-200/90 bg-white">
+          <nav
+            aria-label="Tri-Linked Inspector Tabs"
+            className="flex items-center justify-between border-b border-stone-200 bg-stone-50/90 px-2 pt-1.5"
+          >
+            <div className="flex items-center">
+              {(
+                [
+                  { id: "source", label: t(locale, "tab.sourceGrid"), badge: workbooks.length },
+                  { id: "derived", label: t(locale, "tab.derivedGrid"), badge: derivedCount },
+                  {
+                    id: "report",
+                    label: t(locale, "tab.reportPreview"),
+                    badge: reportVersions.length || htmlCount,
+                  },
+                  { id: "audit", label: t(locale, "tab.auditRisk"), badge: criticVerdicts.length },
+                ] as const
+              ).map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex items-center gap-1.5 rounded-t-lg border-x border-t px-3 py-2 text-xs font-medium transition ${
+                      active
+                        ? "border-stone-200 bg-white text-stone-900"
+                        : "border-transparent text-stone-500 hover:text-stone-800"
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    {tab.badge > 0 && (
+                      <span className="rounded-full bg-stone-200/80 px-1.5 py-0.5 text-[10px] font-semibold text-stone-700">
+                        {tab.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            {activeSessionId && userDeliverableCount > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleDownloadBundleZip()}
+                title={t(locale, "audit.downloadBundleZip")}
+                className="mb-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-medium text-stone-700 transition hover:bg-stone-100"
+              >
+                📦 {locale === "zh" ? "打包下载" : ".zip"}
+              </button>
+            )}
+          </nav>
+
+          <div className="min-h-0 flex-1 overflow-hidden">
+            {activeTab === "source" && (
+              <SourceGridTab
+                sessionId={activeSessionId}
+                workbooks={workbooks}
+                tables={tables}
+                highlight={sourceHighlight}
+                accessToken={settings.accessToken}
+                locale={locale}
+                onAddSelectionChip={handleAddSelectionChip}
+                onClearHighlight={() => {
+                  setSourceHighlight(null);
+                  setHighlightedQueryId(null);
+                }}
+              />
+            )}
+
+            {activeTab === "derived" && (
+              <DerivedGridTab
+                sessionId={activeSessionId}
+                deliverables={deliverables}
+                accessToken={settings.accessToken}
+                locale={locale}
+                onPromotedWorkbooks={setWorkbooks}
+                onJumpToSourceCoord={handleJumpToSourceCoord}
+              />
+            )}
+
+            {activeTab === "report" && (
+              <ReportPreviewPane
+                sessionId={activeSessionId}
+                deliverables={deliverables}
+                selectedFilename={selectedReport}
+                reportHtml={reportHtml}
+                reportVersions={reportVersions}
+                activeReportVersion={activeReportVersion}
+                highlightedQueryId={highlightedQueryId}
+                locale={locale}
+                onSelectDeliverable={handleSelectDeliverable}
+                onRollbackVersion={handleRollbackVersion}
+                onJumpQuery={(qid) => void handleJumpQuery(qid)}
+              />
+            )}
+
+            {activeTab === "audit" && (
+              <AuditRiskTab
+                sessionId={activeSessionId}
+                deliverables={deliverables}
+                auditTrailer={auditTrailer}
+                tables={tables}
+                criticVerdicts={criticVerdicts}
+                locale={locale}
+                onJumpQuery={(qid) => void handleJumpQuery(qid)}
+                onDownloadBundleZip={handleDownloadBundleZip}
+              />
+            )}
           </div>
-          {activeSessionId && (
-            <button
-              type="button"
-              onClick={() => void handleDownloadBundleZip()}
-              title={t(locale, "audit.downloadBundleZip")}
-              className="mb-1 rounded-md border border-stone-300 bg-white px-2 py-1 text-[11px] font-medium text-stone-700 hover:bg-stone-50"
-            >
-              📦 .zip
-            </button>
-          )}
-        </nav>
-
-        <div className="min-h-0 flex-1 overflow-hidden">
-          {activeTab === "source" && (
-            <SourceGridTab
-              sessionId={activeSessionId}
-              workbooks={workbooks}
-              tables={tables}
-              highlight={sourceHighlight}
-              accessToken={settings.accessToken}
-              locale={locale}
-              onAddSelectionChip={handleAddSelectionChip}
-              onClearHighlight={() => {
-                setSourceHighlight(null);
-                setHighlightedQueryId(null);
-              }}
-            />
-          )}
-
-          {activeTab === "derived" && (
-            <DerivedGridTab
-              sessionId={activeSessionId}
-              deliverables={deliverables}
-              accessToken={settings.accessToken}
-              locale={locale}
-              onPromotedWorkbooks={setWorkbooks}
-              onJumpToSourceCoord={handleJumpToSourceCoord}
-            />
-          )}
-
-          {activeTab === "report" && (
-            <ReportPreviewPane
-              sessionId={activeSessionId}
-              deliverables={deliverables}
-              selectedFilename={selectedReport}
-              reportHtml={reportHtml}
-              reportVersions={reportVersions}
-              activeReportVersion={activeReportVersion}
-              highlightedQueryId={highlightedQueryId}
-              locale={locale}
-              onSelectDeliverable={handleSelectDeliverable}
-              onRollbackVersion={handleRollbackVersion}
-              onJumpQuery={(qid) => void handleJumpQuery(qid)}
-            />
-          )}
-
-          {activeTab === "audit" && (
-            <AuditRiskTab
-              sessionId={activeSessionId}
-              deliverables={deliverables}
-              auditTrailer={auditTrailer}
-              tables={tables}
-              criticVerdicts={criticVerdicts}
-              locale={locale}
-              onJumpQuery={(qid) => void handleJumpQuery(qid)}
-              onDownloadBundleZip={handleDownloadBundleZip}
-            />
-          )}
-        </div>
-      </section>
+        </section>
+      )}
 
       <SettingsModal
         open={settingsOpen}

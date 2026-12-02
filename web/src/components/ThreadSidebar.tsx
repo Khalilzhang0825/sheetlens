@@ -33,6 +33,14 @@ interface ThreadSidebarProps {
   onOpenSettings: () => void;
 }
 
+function formatFriendlySessionTitle(s: SessionSummary, locale: UiLocale): string {
+  const raw = (s.title || "").trim();
+  const isGeneric = !raw || raw === "New Workbook Session" || raw === "新表格分析";
+  if (!isGeneric) return raw;
+  if (s.workbookName && s.workbookName.trim()) return s.workbookName.trim();
+  return locale === "zh" ? "新表格分析" : "Untitled analysis";
+}
+
 export function ThreadSidebar({
   sessions,
   activeSessionId,
@@ -40,7 +48,6 @@ export function ThreadSidebar({
   referenceStyle,
   activeRecipe,
   recipeDrift,
-  health,
   settings,
   uploading,
   onSelectSession,
@@ -61,6 +68,9 @@ export function ThreadSidebar({
   const [recipeError, setRecipeError] = useState<string | null>(null);
   const [recipeNotice, setRecipeNotice] = useState<string | null>(null);
   const locale: UiLocale = settings.locale;
+
+  const hasApiKey = Boolean(settings.apiKey.trim()) || settings.provider === "custom";
+  const hasAdvancedActive = Boolean(referenceStyle || activeRecipe);
 
   const handleSaveRecipe = async () => {
     setRecipeBusy(true);
@@ -106,7 +116,7 @@ export function ThreadSidebar({
           : `Applied recipe "${res.recipe.name}"`,
       );
     } catch (err) {
-      console.warn("[SheetLens UI] Failed to export Table Recipe:", err);
+      console.warn("[SheetLens UI] Failed to apply Table Recipe:", err);
       setRecipeError(err instanceof Error ? err.message : String(err));
     } finally {
       setRecipeBusy(false);
@@ -158,24 +168,30 @@ export function ThreadSidebar({
   };
 
   return (
-    <aside className="flex h-full w-68 shrink-0 flex-col border-r border-stone-200 bg-white">
-      <div className="flex items-center justify-between border-b border-stone-200 px-3.5 py-3">
-        <div>
-          <h1 className="text-sm font-semibold tracking-tight text-stone-900">
-            {t(locale, "app.title")}
-          </h1>
-          <p className="text-[11px] text-stone-500">{t(locale, "app.subtitle")}</p>
+    <aside className="flex h-full w-64 shrink-0 flex-col border-r border-stone-200/80 bg-[#f5f5f4]">
+      {/* Brand + New Chat */}
+      <div className="flex items-center justify-between px-3.5 py-3">
+        <div className="flex items-center gap-2">
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-stone-900 text-xs font-bold text-white">
+            S
+          </div>
+          <div>
+            <h1 className="text-sm font-semibold tracking-tight text-stone-900">SheetLens</h1>
+            <p className="text-[10px] text-stone-500">
+              {locale === "zh" ? "AI 表格助手" : "AI Spreadsheet Assistant"}
+            </p>
+          </div>
         </div>
         <button
           type="button"
           onClick={onCreateSession}
-          className="rounded-md bg-stone-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-stone-700"
+          className="rounded-lg bg-stone-900 px-2.5 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-stone-700"
         >
-          {t(locale, "nav.newSession")}
+          {locale === "zh" ? "+ 新对话" : "+ New"}
         </button>
       </div>
 
-      {/* Multi-file Drag-and-Drop Workbook Workspace */}
+      {/* Multi-file Drag-and-Drop Workbook Section */}
       <div
         onDragOver={(e) => {
           e.preventDefault();
@@ -183,15 +199,17 @@ export function ThreadSidebar({
         }}
         onDragLeave={() => setDragOver(false)}
         onDrop={handleDrop}
-        className={`border-b border-stone-200 p-3 transition ${
-          dragOver ? "bg-amber-50/70" : ""
+        className={`mx-2.5 mb-2 rounded-xl border p-2.5 transition ${
+          dragOver
+            ? "border-stone-900 bg-amber-50/80"
+            : "border-stone-200/80 bg-white/90"
         }`}
       >
         <div className="mb-2 flex items-center justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-            {t(locale, "nav.workspace")} ({workbooks.length})
+          <span className="text-[11px] font-semibold text-stone-600">
+            {locale === "zh" ? "当前表格" : "Tables"} ({workbooks.length})
           </span>
-          <label className="cursor-pointer rounded border border-stone-300 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100">
+          <label className="cursor-pointer rounded-md bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-700 transition hover:bg-stone-200">
             {uploading ? t(locale, "nav.uploading") : t(locale, "nav.upload")}
             <input
               type="file"
@@ -211,22 +229,27 @@ export function ThreadSidebar({
         </div>
 
         {workbooks.length === 0 ? (
-          <p className="rounded border border-dashed border-stone-300 px-2.5 py-2.5 text-center text-[11px] text-stone-400">
-            {t(locale, "nav.dropHint")}
+          <p className="rounded-lg border border-dashed border-stone-200 px-2 py-2 text-center text-[11px] text-stone-400">
+            {locale === "zh" ? "支持拖入 .xlsx / .csv 表格" : "Drop .xlsx / .csv here"}
           </p>
         ) : (
           <ul className="max-h-36 space-y-1.5 overflow-y-auto">
             {workbooks.map((wb) => (
               <li
                 key={wb.workbook_id}
-                className="flex items-center justify-between rounded-md bg-stone-50 px-2.5 py-1.5 text-xs"
+                className="flex items-center justify-between rounded-lg bg-stone-50 px-2.5 py-1.5 text-xs ring-1 ring-stone-200/60"
               >
                 <div className="min-w-0">
                   <div className="truncate font-medium text-stone-800">{wb.filename}</div>
-                  <div className="text-[10px] text-stone-500">
-                    <span className="font-mono font-semibold text-stone-700">{wb.workbook_id}</span> ·{" "}
-                    {wb.sheet_names?.length ?? 0} sheets
-                    {wb.fast_path ? " · fast-path" : ""}
+                  <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-stone-500">
+                    <span className="rounded bg-stone-200/80 px-1 font-mono text-[9px] text-stone-700">
+                      {wb.workbook_id}
+                    </span>
+                    <span>
+                      {locale === "zh"
+                        ? `${wb.sheet_names?.length ?? 0} 个工作表`
+                        : `${wb.sheet_names?.length ?? 0} sheet(s)`}
+                    </span>
                   </div>
                 </div>
               </li>
@@ -235,303 +258,277 @@ export function ThreadSidebar({
         )}
       </div>
 
-      {/* Reference Style 5-Token Distiller */}
-      <div className="border-b border-stone-200 p-3">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-            {t(locale, "nav.referenceStyle")}
-          </span>
-          <button
-            type="button"
-            onClick={() => setShowRefDrawer((v) => !v)}
-            className="rounded border border-stone-300 px-2 py-0.5 text-[10px] font-medium text-stone-700 hover:bg-stone-100"
-          >
-            {showRefDrawer ? "×" : t(locale, "nav.uploadStyle")}
-          </button>
+      {/* Sessions History List */}
+      <div className="flex-1 overflow-y-auto px-2.5 py-1">
+        <div className="mb-1.5 px-1.5 text-[11px] font-medium text-stone-400">
+          {locale === "zh" ? "历史对话" : "Recent Chats"}
         </div>
-
-        {referenceStyle && (
-          <div className="mt-2 rounded-md border border-stone-200 bg-stone-50 p-2 text-[10px]">
-            <div className="flex items-center justify-between font-medium text-stone-800">
-              <span className="truncate">{referenceStyle.label || referenceStyle.source_kind}</span>
-              <div className="flex items-center gap-1">
-                {[
-                  referenceStyle.palette.background,
-                  referenceStyle.palette.primary_ink,
-                  referenceStyle.palette.accent,
-                  referenceStyle.palette.alert,
-                ].map((hex, i) => (
-                  <span
-                    key={i}
-                    title={hex}
-                    className="h-3 w-3 rounded-xs border border-stone-300"
-                    style={{ backgroundColor: hex }}
-                  />
-                ))}
-              </div>
-            </div>
-            <div className="mt-1 truncate text-stone-500">
-              {referenceStyle.layout_rhythm.structure} · {referenceStyle.tone.voice}
-            </div>
-          </div>
-        )}
-
-        {showRefDrawer && (
-          <div className="mt-2 space-y-2 rounded-md border border-stone-200 bg-stone-50 p-2 text-[11px]">
-            <label className="block cursor-pointer rounded border border-dashed border-stone-300 bg-white px-2 py-1.5 text-center text-[10px] text-stone-600 hover:bg-stone-100">
-              {savingRef ? "Distilling..." : "Choose .html / .txt reference"}
-              <input
-                type="file"
-                accept=".html,.htm,.txt,.md"
-                disabled={savingRef}
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handleRefFileChange(f);
-                  e.target.value = "";
-                }}
-              />
-            </label>
-            <textarea
-              rows={2}
-              value={refText}
-              onChange={(e) => setRefText(e.target.value)}
-              placeholder={
-                locale === "zh"
-                  ? "或粘贴参考 HTML / 风格描述..."
-                  : "Or paste reference HTML / style notes..."
-              }
-              className="w-full rounded border border-stone-300 bg-white p-1.5 text-[11px]"
-            />
-            <button
-              type="button"
-              disabled={savingRef || !refText.trim()}
-              onClick={() => void handleRefTextSubmit()}
-              className="w-full rounded bg-stone-900 py-1 text-[11px] font-medium text-white hover:bg-stone-700 disabled:opacity-40"
-            >
-              {locale === "zh" ? "提取 5-Token 视觉风格" : "Distill 5-Token Style"}
-            </button>
-          </div>
+        {sessions.length === 0 ? (
+          <p className="px-1.5 py-2 text-[11px] text-stone-400">
+            {locale === "zh" ? "暂无历史记录" : "No chats yet"}
+          </p>
+        ) : (
+          <ul className="space-y-1">
+            {sessions.map((s) => {
+              const active = s.sessionId === activeSessionId;
+              const title = formatFriendlySessionTitle(s, locale);
+              return (
+                <li key={s.sessionId}>
+                  <button
+                    type="button"
+                    onClick={() => onSelectSession(s.sessionId)}
+                    className={`w-full rounded-xl px-2.5 py-2 text-left text-xs transition ${
+                      active
+                        ? "bg-white font-medium text-stone-900 shadow-2xs ring-1 ring-stone-200"
+                        : "text-stone-600 hover:bg-stone-200/50 hover:text-stone-900"
+                    }`}
+                  >
+                    <div className="truncate">{title}</div>
+                    <div className="mt-0.5 text-[10px] text-stone-400">
+                      {s.turnCount > 0
+                        ? locale === "zh"
+                          ? `${s.turnCount} 步记录`
+                          : `${s.turnCount} step(s)`
+                        : locale === "zh"
+                          ? "新会话"
+                          : "New"}
+                    </div>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
         )}
       </div>
 
-      {/* Periodic Table Recipe (Save / Apply + Upfront Schema-Drift Inspection) */}
-      <div className="border-b border-stone-200 p-3">
-        <div className="flex items-center justify-between gap-1">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-            {t(locale, "nav.recipeTitle")}
+      {/* Collapsible Advanced Tools (Reference Style & Periodic Recipe) */}
+      <details
+        open={hasAdvancedActive || undefined}
+        className="mx-2.5 mb-2 rounded-xl border border-stone-200/80 bg-white/80 text-xs"
+      >
+        <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 text-[11px] font-medium text-stone-600 select-none hover:text-stone-900">
+          <span className="flex items-center gap-1.5">
+            <span>{locale === "zh" ? "高级工具 · 模板与风格" : "Templates & Style"}</span>
+            {hasAdvancedActive && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
           </span>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              disabled={recipeBusy || !activeSessionId}
-              onClick={() => void handleSaveRecipe()}
-              className="rounded border border-stone-300 px-1.5 py-0.5 text-[10px] font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-40"
-              title={t(locale, "nav.saveRecipe")}
-            >
-              {locale === "zh" ? "保存模板" : "Save"}
-            </button>
-            <button
-              type="button"
-              disabled={recipeBusy}
-              onClick={() => {
-                setShowRecipeDrawer((v) => !v);
-                setRecipeError(null);
-              }}
-              className="rounded bg-stone-900 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-stone-700 disabled:opacity-40"
-            >
-              {showRecipeDrawer ? "×" : locale === "zh" ? "套用模板" : "Apply"}
-            </button>
-          </div>
-        </div>
+          <span className="text-stone-400">▾</span>
+        </summary>
 
-        {recipeNotice && (
-          <div className="mt-1.5 rounded bg-emerald-50 px-2 py-1 text-[10px] text-emerald-800">
-            {recipeNotice}
-          </div>
-        )}
-        {recipeError && (
-          <div className="mt-1.5 rounded bg-rose-50 px-2 py-1 text-[10px] text-rose-800">
-            {recipeError}
-          </div>
-        )}
-
-        {activeRecipe && (
-          <div className="mt-2 rounded-md border border-stone-200 bg-stone-50 p-2 text-[10px]">
-            <div className="flex items-center justify-between gap-1">
-              <span className="truncate font-semibold text-stone-800">
-                📋 {activeRecipe.name}
+        <div className="space-y-3 border-t border-stone-100 p-2.5">
+          {/* Reference Style */}
+          <div>
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-stone-600">
+                {t(locale, "nav.referenceStyle")}
               </span>
-              {recipeDrift && (
-                <span
-                  className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${
-                    recipeDrift.severity === "breaking"
-                      ? "bg-rose-200 text-rose-900"
-                      : recipeDrift.severity === "warn"
-                        ? "bg-amber-200 text-amber-900"
-                        : "bg-emerald-100 text-emerald-800"
-                  }`}
-                >
-                  {recipeDrift.severity}
-                </span>
-              )}
+              <button
+                type="button"
+                onClick={() => setShowRefDrawer((v) => !v)}
+                className="rounded border border-stone-200 px-1.5 py-0.5 text-[10px] text-stone-600 hover:bg-stone-100"
+              >
+                {showRefDrawer ? "×" : locale === "zh" ? "设置" : "Set"}
+              </button>
             </div>
 
-            {recipeDrift && (
-              <div className="mt-1.5 space-y-1">
-                <div
-                  className={`text-[10px] font-medium ${
-                    recipeDrift.severity === "breaking"
-                      ? "text-rose-800"
-                      : recipeDrift.severity === "warn"
-                        ? "text-amber-800"
-                        : "text-emerald-700"
-                  }`}
-                >
-                  {recipeDrift.severity === "breaking"
-                    ? t(locale, "nav.recipeDriftBreaking")
-                    : recipeDrift.severity === "warn"
-                      ? t(locale, "nav.recipeDriftWarn")
-                      : t(locale, "nav.recipeNoDrift")}
+            {referenceStyle && (
+              <div className="mt-1.5 rounded-lg bg-stone-50 p-1.5 text-[10px]">
+                <div className="flex items-center justify-between font-medium text-stone-700">
+                  <span className="truncate">{referenceStyle.label || referenceStyle.source_kind}</span>
+                  <div className="flex items-center gap-0.5">
+                    {[
+                      referenceStyle.palette.background,
+                      referenceStyle.palette.primary_ink,
+                      referenceStyle.palette.accent,
+                      referenceStyle.palette.alert,
+                    ].map((hex, i) => (
+                      <span
+                        key={i}
+                        title={hex}
+                        className="h-2.5 w-2.5 rounded-xs border border-stone-300"
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </div>
                 </div>
-                {recipeDrift.has_drift && (
-                  <ul className="max-h-24 space-y-0.5 overflow-y-auto rounded bg-white p-1.5 text-[10px] text-stone-700 ring-1 ring-stone-200">
-                    {recipeDrift.missing_sheets.map((m, i) => (
-                      <li key={`ms-${i}`} className="text-rose-700">
-                        • [Missing Sheet] {m.workbook_id}!{m.sheet}
-                      </li>
-                    ))}
-                    {recipeDrift.removed_columns.map((c, i) => (
-                      <li key={`rc-${i}`} className="text-rose-700">
-                        • [Removed] {c.sheet}.{c.column}
-                      </li>
-                    ))}
-                    {recipeDrift.suspected_renamed_columns.map((r, i) => (
-                      <li key={`rn-${i}`} className="text-amber-800">
-                        • [Renamed?] {r.sheet}: {r.from} → {r.to}
-                      </li>
-                    ))}
-                    {recipeDrift.added_columns.map((c, i) => (
-                      <li key={`ac-${i}`} className="text-sky-800">
-                        • [Added] {c.sheet}.{c.column}
-                      </li>
-                    ))}
-                  </ul>
-                )}
+              </div>
+            )}
+
+            {showRefDrawer && (
+              <div className="mt-1.5 space-y-1.5 rounded-lg bg-stone-50 p-2 text-[11px]">
+                <label className="block cursor-pointer rounded border border-dashed border-stone-300 bg-white px-2 py-1 text-center text-[10px] text-stone-600 hover:bg-stone-100">
+                  {savingRef ? "提取中..." : locale === "zh" ? "选择参考文件 (.html/.txt)" : "Choose .html/.txt"}
+                  <input
+                    type="file"
+                    accept=".html,.htm,.txt,.md"
+                    disabled={savingRef}
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleRefFileChange(f);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+                <textarea
+                  rows={2}
+                  value={refText}
+                  onChange={(e) => setRefText(e.target.value)}
+                  placeholder={locale === "zh" ? "或粘贴参考 HTML / 风格描述..." : "Paste style notes..."}
+                  className="w-full rounded border border-stone-300 bg-white p-1.5 text-[11px]"
+                />
+                <button
+                  type="button"
+                  disabled={savingRef || !refText.trim()}
+                  onClick={() => void handleRefTextSubmit()}
+                  className="w-full rounded bg-stone-900 py-1 text-[10px] font-medium text-white hover:bg-stone-700 disabled:opacity-40"
+                >
+                  {locale === "zh" ? "保存报告风格" : "Save Style"}
+                </button>
               </div>
             )}
           </div>
-        )}
 
-        {showRecipeDrawer && (
-          <div className="mt-2 space-y-2 rounded-md border border-stone-200 bg-stone-50 p-2 text-[11px]">
-            <label className="block cursor-pointer rounded border border-dashed border-stone-300 bg-white px-2 py-1.5 text-center text-[10px] text-stone-600 hover:bg-stone-100">
-              {recipeBusy
-                ? locale === "zh"
-                  ? "正在检测结构漂移..."
-                  : "Checking schema drift..."
-                : locale === "zh"
-                  ? "上传 recipe.json 模板文件"
-                  : "Choose recipe.json file"}
-              <input
-                type="file"
-                accept=".json,application/json"
-                disabled={recipeBusy}
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) {
-                    void f.text().then((txt) => handleApplyRecipeRaw(txt));
-                  }
-                  e.target.value = "";
-                }}
-              />
-            </label>
-            <textarea
-              rows={2}
-              value={recipePasteText}
-              onChange={(e) => setRecipePasteText(e.target.value)}
-              placeholder={
-                locale === "zh"
-                  ? "或粘贴 recipe.json 内容..."
-                  : "Or paste recipe.json content..."
-              }
-              className="w-full rounded border border-stone-300 bg-white p-1.5 font-mono text-[10px]"
-            />
-            <button
-              type="button"
-              disabled={recipeBusy || !recipePasteText.trim()}
-              onClick={() => void handleApplyRecipeRaw(recipePasteText)}
-              className="w-full rounded bg-stone-900 py-1 text-[11px] font-medium text-white hover:bg-stone-700 disabled:opacity-40"
-            >
-              {t(locale, "nav.applyRecipe")}
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Sessions List */}
-      <div className="flex-1 overflow-y-auto p-3">
-        <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-          {t(locale, "nav.sessions")}
-        </div>
-        <ul className="space-y-1">
-          {sessions.map((s) => {
-            const active = s.sessionId === activeSessionId;
-            return (
-              <li key={s.sessionId}>
+          {/* Periodic Table Recipe */}
+          <div className="border-t border-stone-100 pt-2.5">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-medium text-stone-600">
+                {locale === "zh" ? "复用分析模板" : "Reusable Recipe"}
+              </span>
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => onSelectSession(s.sessionId)}
-                  className={`w-full rounded-md px-2.5 py-2 text-left text-xs transition ${
-                    active
-                      ? "bg-amber-50 font-medium text-amber-950 ring-1 ring-amber-200"
-                      : "text-stone-700 hover:bg-stone-100"
-                  }`}
+                  disabled={recipeBusy || !activeSessionId}
+                  onClick={() => void handleSaveRecipe()}
+                  className="rounded border border-stone-200 px-1.5 py-0.5 text-[10px] text-stone-600 hover:bg-stone-100 disabled:opacity-40"
+                  title={t(locale, "nav.saveRecipe")}
                 >
-                  <div className="truncate">{s.title || s.workbookName || s.sessionId.slice(0, 8)}</div>
-                  <div className="mt-0.5 text-[10px] text-stone-400">
-                    {s.status} · {s.turnCount} turn(s)
-                  </div>
+                  {locale === "zh" ? "保存" : "Save"}
                 </button>
-              </li>
-            );
-          })}
-        </ul>
-      </div>
+                <button
+                  type="button"
+                  disabled={recipeBusy}
+                  onClick={() => {
+                    setShowRecipeDrawer((v) => !v);
+                    setRecipeError(null);
+                  }}
+                  className="rounded bg-stone-900 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-stone-700 disabled:opacity-40"
+                >
+                  {showRecipeDrawer ? "×" : locale === "zh" ? "套用" : "Apply"}
+                </button>
+              </div>
+            </div>
 
-      {/* Settings Trigger & Runtime Health Footer */}
-      <div className="border-t border-stone-200 bg-stone-50 p-3">
+            {recipeNotice && (
+              <div className="mt-1.5 rounded bg-emerald-50 px-2 py-1 text-[10px] text-emerald-800">
+                {recipeNotice}
+              </div>
+            )}
+            {recipeError && (
+              <div className="mt-1.5 rounded bg-rose-50 px-2 py-1 text-[10px] text-rose-800">
+                {recipeError}
+              </div>
+            )}
+
+            {activeRecipe && (
+              <div className="mt-1.5 rounded-lg bg-stone-50 p-2 text-[10px]">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="truncate font-semibold text-stone-800">📋 {activeRecipe.name}</span>
+                  {recipeDrift && (
+                    <span
+                      className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold ${
+                        recipeDrift.severity === "breaking"
+                          ? "bg-rose-200 text-rose-900"
+                          : recipeDrift.severity === "warn"
+                            ? "bg-amber-200 text-amber-900"
+                            : "bg-emerald-100 text-emerald-800"
+                      }`}
+                    >
+                      {recipeDrift.severity === "none"
+                        ? locale === "zh"
+                          ? "匹配"
+                          : "OK"
+                        : recipeDrift.severity}
+                    </span>
+                  )}
+                </div>
+                {recipeDrift && recipeDrift.has_drift && (
+                  <div className="mt-1 text-amber-800">
+                    {recipeDrift.severity === "breaking"
+                      ? t(locale, "nav.recipeDriftBreaking")
+                      : t(locale, "nav.recipeDriftWarn")}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {showRecipeDrawer && (
+              <div className="mt-1.5 space-y-1.5 rounded-lg bg-stone-50 p-2 text-[11px]">
+                <label className="block cursor-pointer rounded border border-dashed border-stone-300 bg-white px-2 py-1 text-center text-[10px] text-stone-600 hover:bg-stone-100">
+                  {recipeBusy
+                    ? locale === "zh"
+                      ? "检测中..."
+                      : "Checking..."
+                    : locale === "zh"
+                      ? "上传 recipe.json"
+                      : "Choose recipe.json"}
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    disabled={recipeBusy}
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        void f.text().then((txt) => handleApplyRecipeRaw(txt));
+                      }
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+                <textarea
+                  rows={2}
+                  value={recipePasteText}
+                  onChange={(e) => setRecipePasteText(e.target.value)}
+                  placeholder={locale === "zh" ? "或粘贴模板 JSON..." : "Or paste recipe JSON..."}
+                  className="w-full rounded border border-stone-300 bg-white p-1.5 font-mono text-[10px]"
+                />
+                <button
+                  type="button"
+                  disabled={recipeBusy || !recipePasteText.trim()}
+                  onClick={() => void handleApplyRecipeRaw(recipePasteText)}
+                  className="w-full rounded bg-stone-900 py-1 text-[10px] font-medium text-white hover:bg-stone-700 disabled:opacity-40"
+                >
+                  {t(locale, "nav.applyRecipe")}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </details>
+
+      {/* Clean Minimalist Model & Settings Footer */}
+      <div className="border-t border-stone-200/80 p-2.5">
         <button
           type="button"
           onClick={onOpenSettings}
-          className="flex w-full items-center justify-between rounded-md border border-stone-300 bg-white px-2.5 py-2 text-xs font-medium text-stone-800 hover:bg-stone-100"
+          className="flex w-full items-center justify-between rounded-xl bg-white px-3 py-2 text-xs font-medium text-stone-700 shadow-2xs ring-1 ring-stone-200/80 transition hover:bg-stone-50 hover:text-stone-900"
         >
-          <span>⚙ {t(locale, "nav.settings")}</span>
-          <span className="max-w-[95px] truncate rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] text-stone-600">
-            {settings.modelId || settings.provider}
-          </span>
-        </button>
-
-        {health && (
-          <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
+          <span className="flex min-w-0 items-center gap-2">
             <span
-              className={`rounded px-1.5 py-0.5 ${
-                health.libreoffice.available
-                  ? "bg-emerald-100 text-emerald-800"
-                  : "bg-amber-100 text-amber-800"
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                hasApiKey ? "bg-emerald-500" : "bg-amber-400"
               }`}
-            >
-              LO: {health.libreoffice.tier}
+            />
+            <span className="truncate">
+              {hasApiKey
+                ? settings.modelId || settings.provider
+                : locale === "zh"
+                  ? "配置 AI 模型"
+                  : "Configure Model"}
             </span>
-            <span className="rounded bg-stone-200 px-1.5 py-0.5 text-stone-700">
-              CJK: {health.cjkFonts.available ? "OK" : "Fallback"}
-            </span>
-            <span className="rounded bg-stone-200 px-1.5 py-0.5 text-stone-700">
-              Key: {settings.storageMode}
-            </span>
-          </div>
-        )}
+          </span>
+          <span className="shrink-0 text-stone-400">⚙</span>
+        </button>
       </div>
     </aside>
   );
