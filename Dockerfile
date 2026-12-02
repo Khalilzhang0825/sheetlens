@@ -57,7 +57,7 @@ RUN uv python install 3.12 \
 
 # Install Node dependencies (tsx runtime + Pi Agent Core)
 COPY package.json package-lock.json tsconfig.json ./
-RUN npm ci
+RUN npm ci && rm -rf /tmp/.npm /tmp/.cache
 
 # Copy application source, built-in Domain Playbooks, Python engine, and built SPA
 COPY src ./src
@@ -67,10 +67,12 @@ COPY scripts ./scripts
 COPY --from=web-builder /build/web/dist ./web/dist
 
 # Create non-root runtime user and writable session storage directory
+# (0777 ensures compatibility both with uid `sheetlens` and arbitrary-UID PaaS runtimes)
 RUN groupadd --system sheetlens \
     && useradd --system --gid sheetlens --home-dir /tmp --shell /usr/sbin/nologin sheetlens \
     && mkdir -p /data/sessions /tmp/.config/libreoffice \
-    && chown -R sheetlens:sheetlens /data/sessions /tmp/.config
+    && chown -R sheetlens:sheetlens /data/sessions /tmp/.config \
+    && chmod -R 0777 /data/sessions /tmp/.config
 
 USER sheetlens
 
@@ -79,4 +81,4 @@ EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD curl -fsS "http://127.0.0.1:${PORT:-3000}/api/health" | grep -q '"status":"ok"' || exit 1
 
-CMD ["npx", "--no-install", "tsx", "src/web/server.ts"]
+CMD ["./node_modules/.bin/tsx", "src/web/server.ts"]
