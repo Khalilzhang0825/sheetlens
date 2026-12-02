@@ -55,9 +55,9 @@ RUN uv python install 3.12 \
     && uv sync --frozen --no-dev --python 3.12 \
     && chmod -R a+rX /opt/uv-python /app/.venv
 
-# Install Node dependencies (tsx runtime + Pi Agent Core)
+# Install Node dependencies (include devDependencies for `tsx` runtime; fail-fast verify binary)
 COPY package.json package-lock.json tsconfig.json ./
-RUN npm ci && rm -rf /tmp/.npm /tmp/.cache
+RUN npm ci --include=dev && ./node_modules/.bin/tsx --version && rm -rf /tmp/.npm /tmp/.cache
 
 # Copy application source, built-in Domain Playbooks, Python engine, and built SPA
 COPY src ./src
