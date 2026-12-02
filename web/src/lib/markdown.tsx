@@ -50,12 +50,18 @@ export function renderInlineMarkdown(
     }
 
     if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      const inner = part.slice(1, -1);
+      // If model wrapped [q_01] or [q_01][q_02] in backticks, still render clickable provenance pills
+      if (onJumpQuery && /^(\s*\[q_\d+\]\s*)+$/.test(inner)) {
+        nodes.push(...renderInlineMarkdown(inner, onJumpQuery, `${keyPrefix}-cq-${i}`));
+        continue;
+      }
       nodes.push(
         <code
           key={`${keyPrefix}-c-${i}`}
           className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[12px] text-stone-800"
         >
-          {part.slice(1, -1)}
+          {inner}
         </code>,
       );
       continue;

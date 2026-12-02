@@ -1,0 +1,101 @@
+{
+  "files": {
+    "wb_01": "/Users/zsh/agent projects/简历包装/简历agent项目/eval/stress-test/fixtures/2026Q1_华东华南销售台账_财务脏表.xlsx",
+    "wb_02": "/Users/zsh/agent projects/简历包装/简历agent项目/eval/stress-test/fixtures/2026Q1_ERP收款对账单.xlsx",
+    "wb_03": "/Users/zsh/agent projects/简历包装/简历agent项目/eval/stress-test/fixtures/2026Q1_区域预算目标.csv"
+  },
+  "true_sales_wan": {
+    "east_wan": 270.0,
+    "south_wan": 190.0,
+    "total_wan": 460.0,
+    "total_yuan": 4600000.0
+  },
+  "dirty_traps_expected": {
+    "hidden_voided_order": {
+      "order_id": "ORD-9999",
+      "row": 9,
+      "amount_wan": 500.0
+    },
+    "east_subtotal_mismatch": {
+      "row": 8,
+      "recorded_wan": 288.5,
+      "true_wan": 270.0,
+      "delta_wan": 18.5
+    },
+    "grand_total_mismatch": {
+      "row": 14,
+      "recorded_wan": 478.5,
+      "true_wan": 460.0,
+      "delta_wan": 18.5
+    },
+    "formula_error_and_dirty_cost": {
+      "order_id": "ORD-00104",
+      "row": 10,
+      "cost": "待核实",
+      "margin": "#DIV/0!"
+    },
+    "unit_mismatch_ratio": 10000,
+    "second_subtable_rows": [
+      17,
+      20
+    ]
+  },
+  "reconciliation_in_wan": {
+    "left_total_wan": 460.0,
+    "right_total_wan": 426.0,
+    "net_diff_wan": 34.0,
+    "bucket_left_only": [
+      {
+        "order": "ORD-00106",
+        "amount_wan": 42.0
+      }
+    ],
+    "bucket_right_only": [
+      {
+        "order": "ORD-00108",
+        "amount_wan": -15.0
+      }
+    ],
+    "bucket_value_delta": [
+      {
+        "order": "ORD-00103",
+        "left_wan": 85.0,
+        "right_wan": 78.0,
+        "delta_wan": 7.0
+      }
+    ],
+    "bucket_key_collision": [
+      {
+        "left": "00102",
+        "right": "102",
+        "amount_wan": 65.0
+      },
+      {
+        "left": " ORD-00105 ",
+        "right": "ORD-00105",
+        "amount_wan": 58.0
+      }
+    ],
+    "bridge_check": "42.0 - 15.0 + 7.0 + 0.0 = 34.0 (residual = 0.0)"
+  },
+  "budget_achievement": {
+    "east": {
+      "sales_wan": 270.0,
+      "budget_wan": 250.0,
+      "achievement_rate": 1.08,
+      "pct": "108.0%"
+    },
+    "south": {
+      "sales_wan": 190.0,
+      "budget_wan": 200.0,
+      "achievement_rate": 0.95,
+      "pct": "95.0%"
+    },
+    "total": {
+      "sales_wan": 460.0,
+      "budget_wan": 450.0,
+      "achievement_rate": 1.022222,
+      "pct": "102.2%"
+    }
+  }
+}

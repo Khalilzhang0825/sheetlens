@@ -621,9 +621,18 @@ def _check_svg_honesty(svg_node: _Node, issues: list[dict[str, Any]]) -> None:
                 return
 
     # Check 2: Truncated value-axis tick labels (aligned numeric ticks all > 0 with no 0 tick)
-    tick_candidates: list[tuple[float, float, float]] = []  # (x, y, numeric_val)
+    tick_candidates: list[tuple[float, float, float, bool]] = []  # (x, y, numeric_val, is_explicit_tick)
     for node in descendants:
         if node.tag != "text":
+            continue
+        classes = node.classes()
+        is_tick_class = any(k in c for c in classes for k in ("tick", "axis"))
+        # Skip bound data labels (e.g. right-aligned value labels on horizontal bars)
+        if not is_tick_class and (
+            node.attrs.get("data-query-ref") is not None
+            or node.attrs.get("data-raw-value") is not None
+            or any(k in c for c in classes for k in ("val", "value", "data", "bar-label"))
+        ):
             continue
         txt = _normalize_display_text(node.full_text())
         tm = _TICK_NUM_RE.match(txt)
@@ -638,47 +647,70 @@ def _check_svg_honesty(svg_node: _Node, issues: list[dict[str, Any]]) -> None:
         ty = _parse_float_attr(node, "y")
         if tx is None or ty is None:
             continue
-        # Prefer explicit tick classes, or axis-aligned numeric labels
-        classes = node.classes()
-        is_tick_class = any(k in c for c in classes for k in ("tick", "axis"))
         if is_tick_class or len(bar_rects) >= 2:
-            tick_candidates.append((tx, ty, tval))
+            tick_candidates.append((tx, ty, tval, is_tick_class))
 
-    def _cluster_axis_ticks(coords_and_vals: list[tuple[float, float]]) -> list[list[float]]:
-        """Group tick values sharing nearly the same axis coordinate (within 6px)."""
-        clusters: list[tuple[float, list[float]]] = []
-        for coord, val in coords_and_vals:
+    def _cluster_axis_ticks(
+        items: list[tuple[float, float, float, bool]],
+    ) -> list[list[tuple[float, float, bool]]]:
+        """Group tick items sharing nearly the same axis coordinate (within 6px).
+        Each entry in a cluster is (perp_coord, value, is_explicit_tick)."""
+        clusters: list[tuple[float, list[tuple[float, float, bool]]]] = []
+        for coord, perp, val, is_exp in items:
             placed = False
             for idx, (ref_c, bucket) in enumerate(clusters):
                 if abs(coord - ref_c) <= 6.0:
-                    bucket.append(val)
+                    bucket.append((perp, val, is_exp))
                     placed = True
                     break
             if not placed:
-                clusters.append((coord, [val]))
+                clusters.append((coord, [(perp, val, is_exp)]))
         return [b for _, b in clusters if len(b) >= 3]
 
-    # Vertical axis ticks share x; horizontal axis ticks share y
-    x_groups = _cluster_axis_ticks([(tx, tv) for tx, _ty, tv in tick_candidates])
-    y_groups = _cluster_axis_ticks([(ty, tv) for _tx, ty, tv in tick_candidates])
-    for grp in [*x_groups, *y_groups]:
+    # Vertical axis ticks share x (vary along y); horizontal axis ticks share y (vary along x)
+    x_groups = _cluster_axis_ticks([(tx, ty, tv, exp) for tx, ty, tv, exp in tick_candidates])
+    y_groups = _cluster_axis_ticks([(ty, tx, tv, exp) for tx, ty, tv, exp in tick_candidates])
+    all_groups = [*x_groups, *y_groups]
+    svg_has_zero_axis = any(
+        any(abs(val) <= 1e-9 for _, val, _ in grp)
+        for grp in all_groups
+    )
+    for grp in all_groups:
+        ordered = sorted(grp, key=lambda item: item[0])
+        vals = [v for _, v, _ in ordered]
+        has_explicit_tick = any(exp for _, _, exp in ordered)
         # Ignore year-like sequential labels on category axis (e.g. 2021, 2022, 2023, 2024)
-        if all(1900 <= v <= 2100 and float(int(v)) == v for v in grp):
+        if all(1900 <= v <= 2100 and float(int(v)) == v for v in vals):
             continue
-        has_zero = any(abs(v) <= 1e-9 for v in grp)
-        all_positive = all(v > 0 for v in grp)
-        if all_positive and not has_zero:
-            # Verify monotonic spacing typical of a numeric value axis
-            sorted_vals = sorted(set(grp))
-            if len(sorted_vals) >= 3:
-                issues.append(
-                    {
-                        "code": "SVG_BAR_NONZERO_BASELINE",
-                        "severity": "error",
-                        "message": f"Bar chart value-axis ticks {sorted_vals} omit 0 baseline (truncated axis distorts bar comparison).",
-                    }
-                )
-                return
+        has_zero = any(abs(v) <= 1e-9 for v in vals)
+        all_positive = all(v > 0 for v in vals)
+        if not (all_positive and not has_zero):
+            continue
+        # If the chart already has a 0-based numeric axis and this cluster is not explicitly
+        # tagged as an axis/tick class, it is almost certainly aligned bar value labels.
+        if svg_has_zero_axis and not has_explicit_tick:
+            continue
+        # Real numeric axis ticks are strictly monotonic along the perpendicular coordinate
+        diffs = [vals[idx + 1] - vals[idx] for idx in range(len(vals) - 1)]
+        strictly_inc = all(d > 1e-9 for d in diffs)
+        strictly_dec = all(d < -1e-9 for d in diffs)
+        if not (strictly_inc or strictly_dec):
+            continue
+        # Real axis ticks have roughly uniform intervals (unlike arbitrary bar data values)
+        if not has_explicit_tick:
+            abs_diffs = [abs(d) for d in diffs]
+            if min(abs_diffs) > 0 and (max(abs_diffs) / min(abs_diffs)) > 2.5:
+                continue
+        sorted_vals = sorted(set(vals))
+        if len(sorted_vals) >= 3:
+            issues.append(
+                {
+                    "code": "SVG_BAR_NONZERO_BASELINE",
+                    "severity": "error",
+                    "message": f"Bar chart value-axis ticks {sorted_vals} omit 0 baseline (truncated axis distorts bar comparison).",
+                }
+            )
+            return
 
     # Check 3: Bar proportionality when rects declare explicit positive data-value / data-raw-value
     valued_bars: list[tuple[float, float, float]] = []  # (value, width, height)

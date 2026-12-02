@@ -484,3 +484,29 @@ class TestWorkerRpcAndPrintSanitizer:
         assert "stealKeys" not in cleaned
         assert "<style>body{color:#111;}</style>" in cleaned
         assert "<svg viewBox=\"0 0 100 50\">" in cleaned
+
+    def test_horizontal_bar_chart_with_zero_x_axis_and_right_aligned_value_labels_passes(self) -> None:
+        svg = """
+        <svg viewBox="0 0 560 220" width="560" height="220">
+          <rect x="80" y="30" width="380" height="28" fill="#0f766e" />
+          <rect x="80" y="80" width="310" height="28" fill="#0f766e" />
+          <rect x="80" y="130" width="360" height="28" fill="#1d4ed8" />
+          <text x="510" y="48">97.4%</text>
+          <text x="510" y="98">77.9%</text>
+          <text x="510" y="148">92.6%</text>
+          <text x="80" y="195">0%</text>
+          <text x="275" y="195">50%</text>
+          <text x="470" y="195">100%</text>
+        </svg>
+        """
+        body = f"""
+        <div class="kpi-value" data-kpi="rev" data-query-ref="q_02" data-raw-value="67000000">6,700 万</div>
+        {svg}
+        """
+        res = verify_report_html(
+            _wrap_report(body),
+            query_snapshots=_sample_snapshots(),
+            run_visual_check=False,
+        )
+        assert res["passed"] is True, res["issues"]
+

@@ -2028,7 +2028,7 @@ export class SheetLensRuntime {
 
     if (this.maxTurns >= 6 && this.turnCount >= this.maxTurns - 2) {
       extraFeedback.push(
-        `[Turn Budget Warning: ${this.turnCount + 1}/${this.maxTurns} turns used. Stop further exploratory calls and write your complete, self-contained final answer with all verified numbers and [q_XX] citations on the next turn.]`,
+        `[Turn Budget Warning: ${this.turnCount + 1}/${this.maxTurns} turns used. Stop further exploratory calls and write your final answer with ONLY numbers verified via executed queries ([q_XX]). NEVER guess, estimate, or fabricate values for any workbook, sheet, or metric you have not queried—explicitly disclose any unfinished items so the user can continue on the next turn.]`,
       );
     }
 
