@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from "react";
-import type {
-  AuditTrailerView,
-  CriticVerdictRecord,
-  DeliverableEntry,
-  LedgerTableView,
+import {
+  withClientIdParam,
+  type AuditTrailerView,
+  type CriticVerdictRecord,
+  type DeliverableEntry,
+  type LedgerTableView,
 } from "../lib/api";
 import { t, type UiLocale } from "../lib/i18n";
 
@@ -309,7 +310,9 @@ export function AuditRiskTab({
                         </div>
                         {sessionId && (
                           <a
-                            href={`/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(d.filename)}?download=1`}
+                            href={withClientIdParam(
+                              `/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(d.filename)}?download=1`,
+                            )}
                             className="shrink-0 rounded-lg bg-stone-900 px-3 py-1 text-[11px] font-medium text-white hover:bg-stone-700"
                           >
                             {locale === "zh" ? "下载" : "Download"}
@@ -337,7 +340,9 @@ export function AuditRiskTab({
                           </span>
                           {sessionId && (
                             <a
-                              href={`/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(d.filename)}?download=1`}
+                              href={withClientIdParam(
+                                `/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(d.filename)}?download=1`,
+                              )}
                               className="shrink-0 text-[11px] font-medium text-stone-700 hover:underline"
                             >
                               {locale === "zh" ? "下载" : "Download"}

@@ -31,6 +31,7 @@ export interface SessionMetaRecord {
   status: SessionStatus;
   turnCount: number;
   verify: boolean;
+  ownerClientId?: string;
 }
 
 export interface RolloutRecord {
@@ -105,8 +106,10 @@ export class SessionStore {
   saveMeta(meta: SessionMetaRecord): void {
     const dir = this.ensureSessionDir(meta.sessionId);
     const metaPath = path.join(dir, "meta.json");
+    const existingOwner = meta.ownerClientId ?? this.readMeta(meta.sessionId)?.ownerClientId;
+    const merged: SessionMetaRecord = existingOwner ? { ...meta, ownerClientId: existingOwner } : meta;
     const tmpPath = path.join(dir, `.meta.${process.pid}.${Date.now()}.tmp`);
-    fs.writeFileSync(tmpPath, JSON.stringify(meta, null, 2) + "\n", "utf8");
+    fs.writeFileSync(tmpPath, JSON.stringify(merged, null, 2) + "\n", "utf8");
     fs.renameSync(tmpPath, metaPath);
   }
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import type { DeliverableEntry, ReportVersionRecord } from "../lib/api";
+import { withClientIdParam, type DeliverableEntry, type ReportVersionRecord } from "../lib/api";
 import { t, type UiLocale } from "../lib/i18n";
 import {
   REPORT_IFRAME_SANDBOX,
@@ -182,7 +182,9 @@ export function ReportPreviewPane({
           </button>
           {sessionId && selectedFilename && (
             <a
-              href={`/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(selectedFilename)}?download=1`}
+              href={withClientIdParam(
+                `/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(selectedFilename)}?download=1`,
+              )}
               className="rounded bg-stone-900 px-2 py-1 text-[11px] font-medium text-white hover:bg-stone-700"
             >
               {t(locale, "report.exportHtml")}

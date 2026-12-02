@@ -141,6 +141,7 @@ export interface WebSessionSummary {
 export interface WebSession {
   readonly sessionId: string;
   readonly sessionDir: string;
+  readonly ownerClientId?: string;
   workbookPath: string;
   workbookName: string;
   title: string;
@@ -199,6 +200,7 @@ export interface CreateWebSessionParams {
   thinkingLevel?: ThinkingLevelOption;
   locale?: PresenterLocale | string;
   byok?: ByokSessionConfig;
+  ownerClientId?: string;
 }
 
 export interface SendWebSessionMessageParams {
@@ -331,10 +333,19 @@ export class WebSessionManager {
     return this.sessions.get(sessionId);
   }
 
-  listSessions(): WebSessionSummary[] {
+  getSessionOwnerClientId(sessionId: string): string | undefined {
+    const inMem = this.sessions.get(sessionId);
+    if (inMem?.ownerClientId) return inMem.ownerClientId;
+    return this.sessionStore.readMeta(sessionId)?.ownerClientId;
+  }
+
+  listSessions(ownerClientId?: string): WebSessionSummary[] {
     const summaries = new Map<string, WebSessionSummary>();
 
     for (const meta of this.sessionStore.listSessions()) {
+      if (ownerClientId && meta.ownerClientId !== ownerClientId) {
+        continue;
+      }
       const wbPath = meta.workbookPath;
       const duckdbPath = path.join(this.sessionStore.getSessionDir(meta.sessionId), "session.duckdb");
       const resumable = Boolean(
@@ -360,6 +371,10 @@ export class WebSessionManager {
     for (const [id, session] of this.sessions.entries()) {
       const persistedMeta =
         this.sessionStore.readMeta(id) ?? session.runtime.sessionStore?.readMeta(id) ?? null;
+      const effectiveOwner = session.ownerClientId ?? persistedMeta?.ownerClientId;
+      if (ownerClientId && effectiveOwner !== ownerClientId) {
+        continue;
+      }
       const lastEventTs =
         session.events.length > 0
           ? session.events[session.events.length - 1].timestamp
@@ -422,6 +437,7 @@ export class WebSessionManager {
     initial: {
       sessionId: string;
       sessionDir: string;
+      ownerClientId?: string;
       workbookPath: string;
       workbookName: string;
       title: string;
@@ -473,6 +489,7 @@ export class WebSessionManager {
     const session: WebSession = {
       sessionId: initial.sessionId,
       sessionDir: initial.sessionDir,
+      ...(initial.ownerClientId ? { ownerClientId: initial.ownerClientId } : {}),
       workbookPath: initial.workbookPath,
       workbookName: initial.workbookName,
       title: initial.title,
@@ -959,6 +976,7 @@ export class WebSessionManager {
     const session = this.wireSessionRuntime(runtime, clarificationHandler, {
       sessionId,
       sessionDir,
+      ...(params.ownerClientId ? { ownerClientId: params.ownerClientId } : {}),
       workbookPath,
       workbookName,
       title,
@@ -977,9 +995,27 @@ export class WebSessionManager {
     sessionRef = session;
     this.sessions.set(sessionId, session);
 
+    if (params.ownerClientId) {
+      const now = new Date().toISOString();
+      this.sessionStore.saveMeta({
+        sessionId,
+        createdAt: now,
+        updatedAt: now,
+        status: question ? "active" : "completed",
+        title,
+        ...(workbookPath ? { workbookPath } : {}),
+        ...(workbookName ? { workbookName } : {}),
+        modelId: runtime.agent.state.model.id,
+        provider: runtime.agent.state.model.provider,
+        turnCount: 0,
+        verify,
+        ownerClientId: params.ownerClientId,
+      });
+    }
+
     if (question) {
       this.launchTurnExecution(session, question, "initial", verify, verifyPolicy, secretsToRedact);
-    } else {
+    } else if (!params.ownerClientId) {
       const now = new Date().toISOString();
       this.sessionStore.saveMeta({
         sessionId,

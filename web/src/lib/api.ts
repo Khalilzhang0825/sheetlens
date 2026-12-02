@@ -477,9 +477,52 @@ export interface SseFrame {
   data: Record<string, unknown>;
 }
 
+const CLIENT_ID_STORAGE_KEY = "sheetlens_v2_client_id";
+let fallbackClientId: string | null = null;
+
+export function getBrowserClientId(): string {
+  try {
+    const existing =
+      globalThis.localStorage?.getItem(CLIENT_ID_STORAGE_KEY) ||
+      globalThis.sessionStorage?.getItem(CLIENT_ID_STORAGE_KEY);
+    if (existing && /^[A-Za-z0-9_-]{8,80}$/.test(existing)) {
+      return existing;
+    }
+    const generated =
+      typeof globalThis.crypto?.randomUUID === "function"
+        ? `slc_${globalThis.crypto.randomUUID().replace(/-/g, "")}`
+        : `slc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+    try {
+      globalThis.localStorage?.setItem(CLIENT_ID_STORAGE_KEY, generated);
+    } catch (storageErr) {
+      console.warn("[SheetLens UI] localStorage unavailable for client ID, using sessionStorage:", storageErr);
+      globalThis.sessionStorage?.setItem(CLIENT_ID_STORAGE_KEY, generated);
+    }
+    return generated;
+  } catch (err) {
+    console.warn("[SheetLens UI] Browser storage unavailable for client ID, using memory fallback:", err);
+    if (!fallbackClientId) {
+      fallbackClientId = `slc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+    }
+    return fallbackClientId;
+  }
+}
+
+export function withClientIdParam(url: string): string {
+  const cid = getBrowserClientId();
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}client_id=${encodeURIComponent(cid)}`;
+}
+
 function authHeaders(accessToken?: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    "X-SheetLens-Client-Id": getBrowserClientId(),
+  };
   const token = accessToken?.trim();
-  return token ? { Authorization: `Bearer ${token}` } : {};
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
 }
 
 async function extractHttpErrorMessage(res: Response, fallback: string): Promise<string> {

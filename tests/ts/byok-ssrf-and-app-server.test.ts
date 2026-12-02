@@ -953,4 +953,73 @@ describe("Slice 4: Strict Report Iframe Sandbox, postMessage Whitelist & Script-
       }
     }
   });
+
+  it("isolates public BYOK sessions per anonymous X-SheetLens-Client-Id and blocks cross-client access with 403", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sl-client-iso-"));
+    const analyst = createScriptedStream([]);
+    const srv = await createWebServer({
+      port: 0,
+      sessionsDir: path.join(tmpDir, "sessions"),
+      model: analyst.model,
+      streamFn: analyst.streamFn,
+      staticDir: null,
+    });
+    try {
+      const clientA = "slc_visitor_alpha_12345";
+      const clientB = "slc_visitor_beta_67890";
+
+      const resA = await fetch(`${srv.baseUrl}/api/sessions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-SheetLens-Client-Id": clientA,
+        },
+        body: JSON.stringify({ title: "Client A Secret Payroll" }),
+      });
+      expect(resA.status).toBe(201);
+      const { sessionId: sidA } = (await resA.json()) as { sessionId: string };
+
+      const resB = await fetch(`${srv.baseUrl}/api/sessions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-SheetLens-Client-Id": clientB,
+        },
+        body: JSON.stringify({ title: "Client B Sales Ledger" }),
+      });
+      expect(resB.status).toBe(201);
+      const { sessionId: sidB } = (await resB.json()) as { sessionId: string };
+
+      // Each visitor ONLY sees their own sessions
+      const listA = (await (
+        await fetch(`${srv.baseUrl}/api/sessions`, { headers: { "X-SheetLens-Client-Id": clientA } })
+      ).json()) as { sessions: Array<{ sessionId: string }> };
+      expect(listA.sessions.map((s) => s.sessionId)).toEqual([sidA]);
+
+      const listB = (await (
+        await fetch(`${srv.baseUrl}/api/sessions`, { headers: { "X-SheetLens-Client-Id": clientB } })
+      ).json()) as { sessions: Array<{ sessionId: string }> };
+      expect(listB.sessions.map((s) => s.sessionId)).toEqual([sidB]);
+
+      // Cross-client direct access is blocked with 403
+      const hijackRes = await fetch(`${srv.baseUrl}/api/sessions/${sidA}`, {
+        headers: { "X-SheetLens-Client-Id": clientB },
+      });
+      expect(hijackRes.status).toBe(403);
+
+      // Owner access via header OR ?client_id= query param succeeds
+      const ownHeaderRes = await fetch(`${srv.baseUrl}/api/sessions/${sidA}`, {
+        headers: { "X-SheetLens-Client-Id": clientA },
+      });
+      expect(ownHeaderRes.status).toBe(200);
+
+      const ownQueryRes = await fetch(
+        `${srv.baseUrl}/api/sessions/${sidA}?client_id=${encodeURIComponent(clientA)}`,
+      );
+      expect(ownQueryRes.status).toBe(200);
+    } finally {
+      await srv.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

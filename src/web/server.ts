@@ -561,10 +561,15 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
         return;
       }
 
-      // 2. GET /api/sessions -> List active memory sessions + disk-persisted sessions
+      const clientIdRaw = String(
+        req.headers["x-sheetlens-client-id"] ?? url.searchParams.get("client_id") ?? "",
+      ).trim();
+      const clientId = /^[A-Za-z0-9_-]{8,80}$/.test(clientIdRaw) ? clientIdRaw : undefined;
+
+      // 2. GET /api/sessions -> List active memory sessions + disk-persisted sessions (isolated per browser client)
       if (method === "GET" && pathname === "/api/sessions") {
         sendJson(res, 200, {
-          sessions: manager.listSessions(),
+          sessions: manager.listSessions(clientId),
         });
         return;
       }
@@ -645,6 +650,7 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
           ...(thinkingLevel ? { thinkingLevel } : {}),
           ...(locale ? { locale } : {}),
           ...(byok ? { byok } : {}),
+          ...(clientId ? { ownerClientId: clientId } : {}),
         });
         sendJson(res, 201, created);
         return;
@@ -655,6 +661,16 @@ export async function createWebServer(options: WebServerOptions = {}): Promise<W
       if (sessionMatch) {
         const sessionId = decodeURIComponent(sessionMatch[1]);
         const subRoute = sessionMatch[2] ?? "";
+
+        // Enforce anonymous per-browser session isolation on public BYOK instances
+        const sessionOwner = manager.getSessionOwnerClientId(sessionId);
+        if (sessionOwner && sessionOwner !== clientId) {
+          sendJson(res, 403, {
+            error: "Forbidden: session belongs to another browser client",
+            code: "SESSION_FORBIDDEN",
+          });
+          return;
+        }
 
         // 4. GET /api/sessions/:id -> Session snapshot
         if (method === "GET" && subRoute === "") {

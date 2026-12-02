@@ -3,6 +3,7 @@ import {
   fetchDeliverableDiff,
   fetchDeliverableGrid,
   promoteDeliverable,
+  withClientIdParam,
   type DeliverableEntry,
   type DeliverableGridResponse,
   type SourceCellCoord,
@@ -282,7 +283,9 @@ export function DerivedGridTab({
           </button>
           {sessionId && selectedFile && (
             <a
-              href={`/api/sessions/${encodeURIComponent(sessionId)}/deliverables/${encodeURIComponent(selectedFile)}?download=1`}
+              href={withClientIdParam(
+                `/api/sessions/${encodeURIComponent(sessionId)}/deliverables/${encodeURIComponent(selectedFile)}?download=1`,
+              )}
               className="rounded bg-stone-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-stone-700"
             >
               {t(locale, "derived.downloadXlsx")}
