@@ -1,0 +1,37 @@
+app = "sheetlens-workbench"
+primary_region = "hkg"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  HOST = "0.0.0.0"
+  PORT = "3000"
+  SHEETLENS_PORT = "3000"
+  SHEETLENS_SESSIONS_DIR = "/data/sessions"
+  SHEETLENS_ALLOW_PRIVATE_BASE_URL = "false"
+  SHEETLENS_MAX_UPLOAD_MB = "30"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [[http_service.checks]]
+    grace_period = "25s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/api/health"
+
+[[mounts]]
+  source = "sheetlens_sessions"
+  destination = "/data/sessions"
+
+[[vm]]
+  memory = "2gb"
+  cpu_kind = "shared"
+  cpus = 2

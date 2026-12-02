@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: sheetlens-workbench
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: standard
+    healthCheckPath: /api/health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: "3000"
+      - key: SHEETLENS_PORT
+        value: "3000"
+      - key: SHEETLENS_SESSIONS_DIR
+        value: /data/sessions
+      - key: SHEETLENS_ALLOW_PRIVATE_BASE_URL
+        value: "false"
+      - key: SHEETLENS_MAX_UPLOAD_MB
+        value: "30"
+      # Leave API keys empty for pure public BYOK mode (users bring their own key in browser)
+      # Optionally set SHEETLENS_ACCESS_TOKEN in Render Dashboard for invite-only beta
+    disk:
+      name: sheetlens-sessions
+      mountPath: /data/sessions
+      sizeGB: 5

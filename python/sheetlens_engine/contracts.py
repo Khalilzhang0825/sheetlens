@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 # ---------------------------------------------------------------------------
 # Base & enums
@@ -55,6 +55,11 @@ SummaryLevel = Literal["group", "total"]
 VerificationBasis = Literal["reconciled", "mismatch", "no_source_checksum"]
 ProvenanceGranularity = Literal["row_exact", "group_compressed", "query_scoped"]
 WorkbookFormat = Literal["xlsx", "csv"]
+WorkbookSourceKind = Literal["uploaded", "promoted_derived"]
+RecalcStatus = Literal["recalculated_verified", "static_only_uncached", "no_formulas", "not_applicable"]
+TransformRecalcStatus = Literal["recalculated_verified", "static_only_uncached", "no_formulas"]
+WriteMode = Literal["copy_augment", "clean_rebuild"]
+PostWriteGateStatus = Literal["PASS", "WARN", "FAIL"]
 SheetState = Literal["visible", "hidden", "veryHidden"]
 ColumnInferredType = Literal["integer", "float", "string", "id_code", "date", "datetime", "time", "boolean", "empty"]
 AmbiguityType = Literal["metric_caliber", "unit_conflict", "reconciliation_mismatch", "hidden_rows", "scope"]
@@ -81,6 +86,7 @@ TRAP_WHERE_GHOST_GROUP = "TRAP_WHERE_GHOST_GROUP"
 
 # Non-gate notices (e.g. clamped caps) use kind="notice".
 NOTICE_CAP_CLAMPED = "NOTICE_CAP_CLAMPED"
+GATE_POST_WRITE_XLSX = "G_POST_WRITE_XLSX"
 
 # Hard caps.
 PEEK_DEFAULT_ROWS = 25
@@ -108,6 +114,7 @@ class ErrorCode:
     WORKBOOK_NOT_FOUND = "WORKBOOK_NOT_FOUND"
     WORKBOOK_CORRUPT = "WORKBOOK_CORRUPT"
     UNSUPPORTED_FORMAT = "UNSUPPORTED_FORMAT"
+    FILE_TOO_LARGE = "FILE_TOO_LARGE"
     SHEET_NOT_FOUND = "SHEET_NOT_FOUND"
     REGION_NOT_FOUND = "REGION_NOT_FOUND"
     INVALID_RANGE = "INVALID_RANGE"
@@ -119,6 +126,12 @@ class ErrorCode:
     QUERY_TIMEOUT = "QUERY_TIMEOUT"
     FORMULA_ERROR = "FORMULA_ERROR"
     UNCACHED_FORMULA = "UNCACHED_FORMULA"
+    SANDBOX_VIOLATION = "SANDBOX_VIOLATION"
+    SANDBOX_TIMEOUT = "SANDBOX_TIMEOUT"
+    SANDBOX_MEMORY_LIMIT = "SANDBOX_MEMORY_LIMIT"
+    SANDBOX_SCRIPT_ERROR = "SANDBOX_SCRIPT_ERROR"
+    POST_WRITE_GATE_FAILED = "POST_WRITE_GATE_FAILED"
+    WRITE_RETRY_CAP_EXCEEDED = "WRITE_RETRY_CAP_EXCEEDED"
 
 
 # ---------------------------------------------------------------------------
@@ -207,12 +220,32 @@ class ComplexObjects(StrictModel):
     vba: bool = False
 
 
+class WorkbookOverviewItem(StrictModel):
+    workbook_id: str
+    filename: str
+    format: WorkbookFormat
+    sha256: str
+    sheet_names: list[str] = Field(default_factory=list)
+    row_counts: dict[str, int] = Field(default_factory=dict)
+    col_counts: dict[str, int] = Field(default_factory=dict)
+    fast_path: bool = False
+    has_complex_objects: ComplexObjects = Field(default_factory=ComplexObjects)
+    source_kind: WorkbookSourceKind = "uploaded"
+    recalc_status: RecalcStatus | None = None
+
+
+class WorkbookEntryInfo(WorkbookOverviewItem):
+    path: str
+    size_bytes: int = 0
+
+
 # ---------------------------------------------------------------------------
 # 1. inspect_workbook
 # ---------------------------------------------------------------------------
 
 
 class InspectWorkbookParams(StrictModel):
+    workbook_id: str | None = Field(default=None, description="Target workbook_id (defaults to 'wb_01')")
     sheets: list[str] | None = None
 
 
@@ -244,10 +277,13 @@ class SheetMap(StrictModel):
 
 
 class InspectWorkbookData(StrictModel):
+    workbook_id: str = "wb_01"
     format: WorkbookFormat
     workbook_name: str
     has_complex_objects: ComplexObjects
+    fast_path: bool = False
     sheets: list[SheetMap]
+    workbooks: list[WorkbookOverviewItem] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -256,6 +292,10 @@ class InspectWorkbookData(StrictModel):
 
 
 class SearchWorkbookParams(StrictModel):
+    workbook_id: str | None = Field(
+        default=None,
+        description="Target workbook_id (defaults to 'wb_01'; pass 'all' to search across all loaded workbooks)",
+    )
     query: str = Field(min_length=1)
     mode: Literal["substring", "regex"] = "substring"
     scope: Literal["values", "formulas", "comments", "all"] = "all"
@@ -264,6 +304,7 @@ class SearchWorkbookParams(StrictModel):
 
 
 class SearchMatch(StrictModel):
+    workbook_id: str = "wb_01"
     sheet: str
     cell: str
     match_in: Literal["values", "formulas", "comments"]
@@ -275,6 +316,7 @@ class SearchMatch(StrictModel):
 
 
 class SearchWorkbookData(StrictModel):
+    workbook_id: str = "wb_01"
     total_matches: int
     truncated: bool
     matches: list[SearchMatch]
@@ -286,6 +328,7 @@ class SearchWorkbookData(StrictModel):
 
 
 class PeekRegionParams(StrictModel):
+    workbook_id: str | None = Field(default=None, description="Target workbook_id (defaults to 'wb_01')")
     sheet: str
     range: str = Field(description="A1 range, e.g. 'A1:F30'")
     max_rows: int = Field(default=PEEK_DEFAULT_ROWS, ge=1, description="Clamped to 40")
@@ -318,6 +361,7 @@ class RegionHazards(StrictModel):
 
 
 class PeekRegionData(StrictModel):
+    workbook_id: str = "wb_01"
     sheet: str
     requested_range: str
     range: str
@@ -343,6 +387,7 @@ TABLE_NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,62}$"
 
 
 class NormalizeRegionParams(StrictModel):
+    workbook_id: str | None = Field(default=None, description="Target workbook_id (defaults to 'wb_01')")
     sheet: str
     region_id: str | None = None
     data_range: str | None = None
@@ -398,6 +443,7 @@ class ReconciliationCheck(StrictModel):
 
 
 class NormalizeRegionData(StrictModel):
+    workbook_id: str = "wb_01"
     table_id: str
     table_name: str
     version: int = Field(ge=1)
@@ -436,6 +482,14 @@ class ProvenanceCellGroup(StrictModel):
     sheet: str
     row: int
     cells: list[str]
+    workbook_id: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_none_workbook_id(self, handler: Any) -> dict[str, Any]:
+        d = handler(self)
+        if d.get("workbook_id") is None:
+            d.pop("workbook_id", None)
+        return d
 
 
 class ProvenanceRowRange(StrictModel):
@@ -443,6 +497,14 @@ class ProvenanceRowRange(StrictModel):
     sheet: str
     group_key: dict[str, JsonScalar] = Field(default_factory=dict)
     row_ranges: list[tuple[int, int]]
+    workbook_id: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_none_workbook_id(self, handler: Any) -> dict[str, Any]:
+        d = handler(self)
+        if d.get("workbook_id") is None:
+            d.pop("workbook_id", None)
+        return d
 
 
 class ProvenanceSummaryRow(StrictModel):
@@ -450,11 +512,20 @@ class ProvenanceSummaryRow(StrictModel):
     sheet: str
     row: int
     level: SummaryLevel
+    workbook_id: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_none_workbook_id(self, handler: Any) -> dict[str, Any]:
+        d = handler(self)
+        if d.get("workbook_id") is None:
+            d.pop("workbook_id", None)
+        return d
 
 
 class Provenance(StrictModel):
     granularity: ProvenanceGranularity
     tables: list[str]
+    workbooks: dict[str, str] = Field(default_factory=dict)
     exact_cells: list[ProvenanceCellGroup] | None = None
     group_ranges: list[ProvenanceRowRange] | None = None
     excluded_summary_rows: list[ProvenanceSummaryRow] = Field(default_factory=list)
@@ -546,6 +617,282 @@ class ExportDeliverableData(StrictModel):
 
 
 # ---------------------------------------------------------------------------
+# 6b. transform_workbook (isolated-subprocess guarded Excel writer)
+# ---------------------------------------------------------------------------
+
+
+class TransformExpectedCheck(StrictModel):
+    name: str = Field(min_length=1)
+    sheet: str = Field(min_length=1)
+    cell: str = Field(min_length=1, description="A1 cell coordinate in the Derived Workbook")
+    expected_value: float | int | str | None = None
+    sql: str | None = Field(
+        default=None,
+        description="Optional read-only DuckDB SQL returning a single scalar checksum to compare against sheet!cell",
+    )
+    tolerance: float = Field(default=1e-2, ge=0.0)
+
+    @model_validator(mode="after")
+    def _value_or_sql(self) -> "TransformExpectedCheck":
+        if self.expected_value is None and not (self.sql and self.sql.strip()):
+            raise ValueError("TransformExpectedCheck requires either expected_value or sql")
+        return self
+
+
+class TransformWorkbookParams(StrictModel):
+    output_filename: str = Field(min_length=1, description="Target .xlsx filename under session deliverables/")
+    write_mode: WriteMode = Field(
+        default="clean_rebuild",
+        description="'copy_augment' copies base_workbook_id when has_complex_objects is all false; 'clean_rebuild' builds a fresh workbook",
+    )
+    base_workbook_id: str | None = Field(
+        default=None,
+        description="Optional source workbook_id to copy when write_mode='copy_augment' (defaults to wb_01)",
+    )
+    python_script: str = Field(
+        min_length=1,
+        description="Python transformation script executed inside an isolated short-lived child subprocess",
+    )
+    source_workbook_ids: list[str] | None = Field(
+        default=None,
+        description="Optional workbook_ids exposed read-only to the script (defaults to loaded workspace workbooks)",
+    )
+    source_table_ids: list[str] | None = Field(
+        default=None,
+        description="Optional Canonical Table IDs exported to read-only Parquet staging files (defaults to all allowed tables)",
+    )
+    expected_checks: list[TransformExpectedCheck] | None = Field(
+        default=None,
+        description="Optional DuckDB checksum or literal cell assertions verified by Post-Write Gate",
+    )
+    description: str = Field(min_length=1, description="Concise business description of the Derived Workbook")
+
+
+class PostWriteCheckItem(StrictModel):
+    check_id: str
+    status: PostWriteGateStatus
+    message: str
+    sheet: str | None = None
+    cells: list[str] = Field(default_factory=list)
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class PostWriteGateResult(StrictModel):
+    status: PostWriteGateStatus
+    checks: list[PostWriteCheckItem] = Field(default_factory=list)
+    failures: list[PostWriteCheckItem] = Field(default_factory=list)
+    warnings: list[PostWriteCheckItem] = Field(default_factory=list)
+    formula_cells_count: int = 0
+    formula_errors_count: int = 0
+    recalc_engine: Literal["libreoffice", "none"] = "none"
+
+
+class SourceCellCoord(StrictModel):
+    workbook_id: str = "wb_01"
+    sheet: str
+    row: int = Field(ge=1)
+    cell: str | None = None
+
+
+class ReconciliationSideOnlySample(StrictModel):
+    key: str
+    amount: float
+    row_count: int = Field(ge=1)
+    coords: list[SourceCellCoord] = Field(default_factory=list)
+
+
+class ReconciliationSideOnlyBucket(StrictModel):
+    count: int = 0
+    row_count: int = 0
+    total_amount: float = 0.0
+    truncated: bool = False
+    samples: list[ReconciliationSideOnlySample] = Field(default_factory=list)
+
+
+class ReconciliationValueDeltaSample(StrictModel):
+    key: str
+    left_amount: float
+    right_amount: float
+    delta: float
+    left_row_count: int = Field(default=1, ge=1)
+    right_row_count: int = Field(default=1, ge=1)
+    left_coords: list[SourceCellCoord] = Field(default_factory=list)
+    right_coords: list[SourceCellCoord] = Field(default_factory=list)
+
+
+class ReconciliationValueDeltaBucket(StrictModel):
+    count: int = 0
+    net_delta: float = 0.0
+    abs_delta: float = 0.0
+    left_amount: float = 0.0
+    right_amount: float = 0.0
+    truncated: bool = False
+    samples: list[ReconciliationValueDeltaSample] = Field(default_factory=list)
+
+
+CollisionType = Literal["format_mismatch", "duplicate_key", "normalized_multi_key"]
+
+
+class ReconciliationKeyCollisionSample(StrictModel):
+    normalized_key: str
+    collision_type: CollisionType
+    left_keys: list[str] = Field(default_factory=list)
+    right_keys: list[str] = Field(default_factory=list)
+    left_amount: float
+    right_amount: float
+    delta: float
+    left_coords: list[SourceCellCoord] = Field(default_factory=list)
+    right_coords: list[SourceCellCoord] = Field(default_factory=list)
+
+
+class ReconciliationKeyCollisionBucket(StrictModel):
+    count: int = 0
+    net_delta: float = 0.0
+    abs_delta: float = 0.0
+    left_amount: float = 0.0
+    right_amount: float = 0.0
+    truncated: bool = False
+    samples: list[ReconciliationKeyCollisionSample] = Field(default_factory=list)
+
+
+class ReconciliationBridge(StrictModel):
+    left_total: float
+    right_total: float
+    raw_difference: float
+    explained_difference: float
+    residual: float
+    closed: bool
+
+
+class ReconciliationSummaryData(StrictModel):
+    left_table: str
+    right_table: str
+    left_key: str
+    right_key: str
+    left_value: str
+    right_value: str
+    tolerance: float = 1e-2
+    left_row_count: int = 0
+    right_row_count: int = 0
+    left_distinct_keys: int = 0
+    right_distinct_keys: int = 0
+    left_total: float = 0.0
+    right_total: float = 0.0
+    raw_difference: float = 0.0
+    matched_exact_count: int = 0
+    matched_exact_amount: float = 0.0
+    pre_aggregated_keys_count: int = 0
+    left_only: ReconciliationSideOnlyBucket = Field(default_factory=ReconciliationSideOnlyBucket)
+    right_only: ReconciliationSideOnlyBucket = Field(default_factory=ReconciliationSideOnlyBucket)
+    value_delta: ReconciliationValueDeltaBucket = Field(default_factory=ReconciliationValueDeltaBucket)
+    suspected_key_collision: ReconciliationKeyCollisionBucket = Field(
+        default_factory=ReconciliationKeyCollisionBucket
+    )
+    bridge: ReconciliationBridge
+    summary: str = ""
+
+
+class ReconcileTablesParams(StrictModel):
+    left_table: str = Field(min_length=1)
+    right_table: str = Field(min_length=1)
+    left_key: str = Field(min_length=1)
+    right_key: str = Field(min_length=1)
+    left_value: str = Field(min_length=1)
+    right_value: str = Field(min_length=1)
+    tolerance: float = Field(default=1e-2, ge=0.0)
+    max_samples: int = Field(default=25, ge=1, le=200)
+
+
+class SheetDimensionDelta(StrictModel):
+    before: int = 0
+    after: int = 0
+    delta: int = 0
+
+
+class FormulaTemplateGroup(StrictModel):
+    pattern: str
+    label: str
+    count: int = Field(ge=1)
+    template: str | None = None
+    sample_formula: str | None = None
+    sample_cells: list[str] = Field(default_factory=list)
+
+
+class ChangedCellSample(StrictModel):
+    sheet: str
+    cell: str
+    change_type: Literal["added", "modified", "removed"]
+    before: JsonScalar = None
+    after: JsonScalar = None
+    formula: str | None = None
+
+
+class CaliberComparison(StrictModel):
+    label: str
+    source_value: float | None = None
+    derived_value: float | None = None
+    delta: float | None = None
+    matched: bool
+    source_ref: str | None = None
+    derived_ref: str | None = None
+    tolerance: float = 1e-2
+
+
+class WorkbookDiffStub(StrictModel):
+    status: Literal["stub", "computed"] = "stub"
+    base_workbook_id: str | None = None
+    source_workbook_ids: list[str] = Field(default_factory=list)
+    sheets_added: list[str] = Field(default_factory=list)
+    sheets_removed: list[str] = Field(default_factory=list)
+    sheets_retained: list[str] = Field(default_factory=list)
+    added_sheets: list[str] = Field(default_factory=list)
+    removed_sheets: list[str] = Field(default_factory=list)
+    modified_sheets: list[str] = Field(default_factory=list)
+    output_sheet_rows: dict[str, int] = Field(default_factory=dict)
+    row_deltas: dict[str, SheetDimensionDelta] = Field(default_factory=dict)
+    col_deltas: dict[str, SheetDimensionDelta] = Field(default_factory=dict)
+    formula_cells_count: int = 0
+    formula_template_groups: list[FormulaTemplateGroup] = Field(default_factory=list)
+    changed_cell_samples: list[ChangedCellSample] = Field(default_factory=list)
+    changed_cells_total: int = 0
+    changed_cells_truncated: bool = False
+    caliber_comparisons: list[CaliberComparison] = Field(default_factory=list)
+    reconciliation_summary: ReconciliationSummaryData | None = None
+    summary: str = ""
+
+
+WorkbookDiffData = WorkbookDiffStub
+
+
+class WorkbookDiffParams(StrictModel):
+    filename: str = Field(min_length=1, description="Deliverable .xlsx filename inside session deliverables/")
+    base_workbook_id: str | None = None
+    source_workbook_ids: list[str] | None = None
+    recompute: bool = False
+    max_cell_samples: int = Field(default=50, ge=1, le=200)
+    reconciliation: ReconcileTablesParams | None = None
+
+
+class TransformWorkbookData(StrictModel):
+    deliverable_path: str | None = None
+    artifact_path: str | None = None
+    filename: str
+    description: str
+    write_mode_requested: WriteMode
+    write_mode_applied: WriteMode
+    base_workbook_id: str | None = None
+    source_workbook_ids: list[str] = Field(default_factory=list)
+    exported_tables: list[str] = Field(default_factory=list)
+    post_write_gate: PostWriteGateResult
+    recalc_status: TransformRecalcStatus
+    workbook_diff: WorkbookDiffStub
+    complex_object_disclosure: str | None = None
+    source_unmodified: bool = True
+    stdout: str = ""
+    stderr: str = ""
+
+
+# ---------------------------------------------------------------------------
 # 7. request_clarification (executed by TS ClarificationHandler, never Python)
 # ---------------------------------------------------------------------------
 
@@ -586,6 +933,7 @@ class RequestClarificationData(StrictModel):
 
 
 class ViewportSliceParams(StrictModel):
+    workbook_id: str | None = Field(default=None, description="Target workbook_id (defaults to 'wb_01')")
     sheet: str
     start_row: int = Field(ge=1)
     end_row: int = Field(ge=1, description=f"Inclusive; page clamped to {VIEWPORT_MAX_PAGE_ROWS} rows")
@@ -612,12 +960,95 @@ class ViewportRow(StrictModel):
 
 
 class ViewportSliceData(StrictModel):
+    workbook_id: str = "wb_01"
     sheet: str
     start_row: int
     end_row: int
     total_rows: int
     has_more: bool
     rows: list[ViewportRow]
+
+
+class DeliverableGridParams(StrictModel):
+    filename: str = Field(min_length=1)
+    sheet: str | None = None
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=100, ge=1)
+
+
+class DeliverableGridCell(StrictModel):
+    col: int
+    coord: str
+    formula: str | None = None
+    cached_value: JsonScalar = None
+    display_value: str = ""
+    is_formula: bool = False
+    number_format: str = "General"
+    recalc_status: RecalcStatus = "not_applicable"
+
+
+class DeliverableGridRow(StrictModel):
+    row: int
+    cells: list[DeliverableGridCell]
+
+
+class DeliverableGridData(StrictModel):
+    filename: str
+    sheets: list[str]
+    active_sheet: str
+    offset: int
+    limit: int
+    total_rows: int
+    has_more: bool
+    recalc_status: RecalcStatus
+    rows: list[DeliverableGridRow]
+
+
+class AddWorkbookParams(StrictModel):
+    path: str = Field(min_length=1)
+    workbook_id: str | None = None
+    filename: str | None = None
+    max_upload_mb: float | None = Field(default=None, gt=0)
+    fast_path_row_threshold: int | None = Field(default=None, ge=1)
+
+
+class AddWorkbookData(StrictModel):
+    workbook: WorkbookEntryInfo
+    workbooks: list[WorkbookEntryInfo] = Field(default_factory=list)
+
+
+class RemoveWorkbookParams(StrictModel):
+    workbook_id: str = Field(min_length=1)
+
+
+class RemoveWorkbookData(StrictModel):
+    removed_workbook_id: str
+    workbooks: list[WorkbookEntryInfo] = Field(default_factory=list)
+
+
+class ListWorkbooksParams(StrictModel):
+    pass
+
+
+class ListWorkbooksData(StrictModel):
+    workbooks: list[WorkbookEntryInfo] = Field(default_factory=list)
+
+
+class PromoteWorkbookParams(StrictModel):
+    artifact_path: str = Field(min_length=1)
+    filename: str | None = None
+    recalc_status: RecalcStatus | None = None
+    allow_uncached_formulas: bool = False
+    max_upload_mb: float | None = Field(default=None, gt=0)
+    fast_path_row_threshold: int | None = Field(default=None, ge=1)
+
+
+class PromoteWorkbookData(StrictModel):
+    workbook: WorkbookEntryInfo | None = None
+    workbooks: list[WorkbookEntryInfo] = Field(default_factory=list)
+    recalc_status: RecalcStatus
+    uncached_formulas: int = 0
+    promoted: bool = True
 
 
 class PingParams(StrictModel):
@@ -641,6 +1072,7 @@ class PingData(StrictModel):
     session_dir: str
     workbook_path: str | None
     workbook_loaded: bool
+    workbooks: list[str] = Field(default_factory=list)
     duckdb: DuckDBStatus
     registered_tools: list[str]
 
@@ -651,6 +1083,7 @@ class PingData(StrictModel):
 
 
 class AuditTableEntry(StrictModel):
+    workbook_id: str = "wb_01"
     table_id: str
     table_name: str
     version: int = 1
@@ -750,6 +1183,7 @@ PRIMITIVE_TOOLS: tuple[str, ...] = (
     "normalize_region",
     "query_canonical",
     "export_deliverable",
+    "transform_workbook",
     "request_clarification",
 )
 INTERNAL_RPCS: tuple[str, ...] = ("_viewport_slice", "_ping")
@@ -763,6 +1197,7 @@ REQUEST_MODELS: dict[str, type[StrictModel]] = {
     "normalize_region": NormalizeRegionParams,
     "query_canonical": QueryCanonicalParams,
     "export_deliverable": ExportDeliverableParams,
+    "transform_workbook": TransformWorkbookParams,
     "request_clarification": RequestClarificationParams,
     "_viewport_slice": ViewportSliceParams,
     "_ping": PingParams,
@@ -776,6 +1211,7 @@ RESPONSE_DATA_MODELS: dict[str, type[StrictModel]] = {
     "normalize_region": NormalizeRegionData,
     "query_canonical": QueryCanonicalData,
     "export_deliverable": ExportDeliverableData,
+    "transform_workbook": TransformWorkbookData,
     "request_clarification": RequestClarificationData,
     "_viewport_slice": ViewportSliceData,
     "_ping": PingData,

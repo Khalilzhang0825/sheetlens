@@ -16,6 +16,8 @@ import type {
   NormalizeRegionParams,
   PeekRegionData,
   PlanSnapshot,
+  PostWriteCheckItem,
+  PostWriteGateStatus,
   Provenance,
   QueryCanonicalData,
   QueryColumn,
@@ -27,18 +29,53 @@ import type {
   SheetMap,
   SummaryRowRef,
   ToolEnvelope,
+  TransformRecalcStatus,
+  TransformWorkbookData,
+  TransformWorkbookParams,
   VerificationBasis,
+  WorkbookEntryInfo,
   WorkbookFormat,
+  WorkbookOverviewItem,
+  WriteMode,
 } from "../contracts.js";
+import type { ReportDesignPlan } from "./report-bundle.js";
+
+export function normalizeWriteOutputKey(rawFilename: string | undefined): string {
+  const raw = (rawFilename ?? "derived_workbook").trim().replace(/\\/g, "/");
+  const segments = raw.split("/").filter((s) => s && s !== "." && s !== "..");
+  const last = segments[segments.length - 1] ?? "derived_workbook";
+  const withoutExt = last.replace(/\.(xlsx|xlsm|csv)$/i, "");
+  const safe = withoutExt.replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]+/g, "_").replace(/^[._-]+|[._-]+$/g, "");
+  return `${(safe || "derived_workbook").toLowerCase()}.xlsx`;
+}
+
+export interface TransformDeliverableRecord {
+  filename: string;
+  deliverable_path: string | null;
+  description: string;
+  write_mode_requested: WriteMode;
+  write_mode_applied: WriteMode;
+  recalc_status: TransformRecalcStatus;
+  post_write_gate_status: PostWriteGateStatus;
+  failures: PostWriteCheckItem[];
+  warnings: PostWriteCheckItem[];
+  complex_object_disclosure: string | null;
+  source_unmodified: boolean;
+  attempt: number;
+  toolCallId: string;
+}
 
 export interface WorkbookMetaRecord {
+  workbook_id?: string;
   format: WorkbookFormat;
   workbook_name: string;
   has_complex_objects: ComplexObjects;
+  fast_path?: boolean;
   sheets: SheetMap[];
 }
 
 export interface NormalizedTableRecord {
+  workbook_id: string;
   table_id: string;
   table_name: string;
   version: number;
@@ -57,6 +94,7 @@ export interface NormalizedTableRecord {
   gate_verdicts: GateVerdict[];
   table_traps: GateTrapItem[];
   gate_overrides: GateOverrideRecord[];
+  normalize_params?: Partial<NormalizeRegionParams>;
   toolCallId: string;
 }
 
@@ -74,6 +112,7 @@ export interface ExecutedQueryRecord {
 }
 
 export interface TouchedRegionHazard {
+  workbook_id?: string;
   tool: string;
   sheet: string;
   range?: string;
@@ -89,15 +128,21 @@ export interface SerializedSessionLedger {
   version: 1;
   sessionId: string;
   workbookMeta: WorkbookMetaRecord | null;
+  workbookMetas?: Array<[string, WorkbookMetaRecord]>;
+  workbooks?: WorkbookEntryInfo[];
   exploreCallCount: number;
   tableVersions: NormalizedTableRecord[];
   executedQueries: ExecutedQueryRecord[];
   clarifications: AmbiguityPointRecord[];
   deliverables: ExportDeliverableData[];
+  transformDeliverables?: TransformDeliverableRecord[];
+  unresolvedWriteGateFailures?: Array<[string, TransformDeliverableRecord]>;
+  writeGateFailuresByFile?: Array<[string, number]>;
   criticVerdicts: CriticVerdictRecord[];
   touchedRegions: TouchedRegionHazard[];
   criticUnresolvedConflict: boolean;
   currentPlan: PlanSnapshot | null;
+  lastReportDesignPlan?: ReportDesignPlan | null;
   blockedNormalizeToolCallsByTable?: Array<[string, string[]]>;
   supersededToolCallIds?: string[];
 }
@@ -112,6 +157,8 @@ export interface MechanicalAuditTrailer {
   reconciliation_mismatches: ReconciliationMismatch[];
   ambiguity_points: AmbiguityPointRecord[];
   deliverables: ExportDeliverableData[];
+  transform_deliverables: TransformDeliverableRecord[];
+  unresolved_write_gate_failures: TransformDeliverableRecord[];
   critic_verdicts: CriticVerdictRecord[];
   critic_unresolved_conflict: boolean;
   unverified_by_sql: boolean;
@@ -120,6 +167,7 @@ export interface MechanicalAuditTrailer {
 
 function toAuditTableEntry(rec: NormalizedTableRecord): AuditTableEntry {
   return {
+    workbook_id: rec.workbook_id || "wb_01",
     table_id: rec.table_id,
     table_name: rec.table_name,
     version: rec.version,
@@ -164,6 +212,8 @@ function extractMismatches(rec: NormalizedTableRecord): ReconciliationMismatch[]
 export class SessionLedger {
   readonly sessionId: string;
   workbookMeta: WorkbookMetaRecord | null = null;
+  readonly workbookMetas = new Map<string, WorkbookMetaRecord>();
+  readonly workbooks = new Map<string, WorkbookEntryInfo>();
   exploreCallCount = 0;
 
   readonly tableVersions: NormalizedTableRecord[] = [];
@@ -171,11 +221,15 @@ export class SessionLedger {
   readonly executedQueries = new Map<string, ExecutedQueryRecord>();
   readonly clarifications: AmbiguityPointRecord[] = [];
   readonly deliverables: ExportDeliverableData[] = [];
+  readonly transformDeliverables: TransformDeliverableRecord[] = [];
+  readonly unresolvedWriteGateFailures = new Map<string, TransformDeliverableRecord>();
+  readonly writeGateFailuresByFile = new Map<string, number>();
   readonly criticVerdicts: CriticVerdictRecord[] = [];
   readonly touchedRegions: TouchedRegionHazard[] = [];
 
   criticUnresolvedConflict = false;
   currentPlan: PlanSnapshot | null = null;
+  lastReportDesignPlan: ReportDesignPlan | null = null;
 
   private readonly toolCallToTableVersion = new Map<string, NormalizedTableRecord>();
   private readonly blockedNormalizeToolCallsByTable = new Map<string, string[]>();
@@ -183,6 +237,34 @@ export class SessionLedger {
 
   constructor(sessionId: string) {
     this.sessionId = sessionId;
+  }
+
+  syncWorkbooks(entries: readonly WorkbookEntryInfo[]): void {
+    this.workbooks.clear();
+    for (const entry of entries) {
+      this.workbooks.set(entry.workbook_id, structuredClone(entry));
+    }
+  }
+
+  registerWorkbookEntry(entry: WorkbookEntryInfo): void {
+    this.workbooks.set(entry.workbook_id, structuredClone(entry));
+  }
+
+  removeWorkbookEntry(workbookId: string): boolean {
+    this.workbookMetas.delete(workbookId);
+    return this.workbooks.delete(workbookId);
+  }
+
+  listWorkbooks(): WorkbookEntryInfo[] {
+    return [...this.workbooks.values()].map((w) => structuredClone(w));
+  }
+
+  resolveWorkbook(workbookId = "wb_01"): WorkbookEntryInfo | undefined {
+    return this.workbooks.get(workbookId);
+  }
+
+  getWorkbookMeta(workbookId = "wb_01"): WorkbookMetaRecord | null {
+    return this.workbookMetas.get(workbookId) ?? (workbookId === "wb_01" ? this.workbookMeta : null);
   }
 
   getAllowedTables(): string[] {
@@ -244,20 +326,39 @@ export class SessionLedger {
     };
   }
 
+  getWriteGateFailureCount(outputFilename: string | undefined): number {
+    return this.writeGateFailuresByFile.get(normalizeWriteOutputKey(outputFilename)) ?? 0;
+  }
+
+  getUnresolvedWriteGateFailures(): TransformDeliverableRecord[] {
+    return [...this.unresolvedWriteGateFailures.values()].map((r) => structuredClone(r));
+  }
+
   toJSON(): SerializedSessionLedger {
     return {
       version: 1,
       sessionId: this.sessionId,
       workbookMeta: this.workbookMeta ? structuredClone(this.workbookMeta) : null,
+      workbookMetas: [...this.workbookMetas.entries()].map(([k, v]) => [k, structuredClone(v)]),
+      workbooks: [...this.workbooks.values()].map((w) => structuredClone(w)),
       exploreCallCount: this.exploreCallCount,
       tableVersions: structuredClone(this.tableVersions),
       executedQueries: [...this.executedQueries.values()].map((q) => structuredClone(q)),
       clarifications: structuredClone(this.clarifications),
       deliverables: structuredClone(this.deliverables),
+      transformDeliverables: structuredClone(this.transformDeliverables),
+      unresolvedWriteGateFailures: [...this.unresolvedWriteGateFailures.entries()].map(([k, v]) => [
+        k,
+        structuredClone(v),
+      ]),
+      writeGateFailuresByFile: [...this.writeGateFailuresByFile.entries()],
       criticVerdicts: structuredClone(this.criticVerdicts),
       touchedRegions: structuredClone(this.touchedRegions),
       criticUnresolvedConflict: this.criticUnresolvedConflict,
       currentPlan: this.currentPlan ? structuredClone(this.currentPlan) : null,
+      ...(this.lastReportDesignPlan
+        ? { lastReportDesignPlan: structuredClone(this.lastReportDesignPlan) }
+        : {}),
       blockedNormalizeToolCallsByTable: [...this.blockedNormalizeToolCallsByTable.entries()].map(
         ([k, v]) => [k, [...v]],
       ),
@@ -268,12 +369,24 @@ export class SessionLedger {
   static fromJSON(raw: SerializedSessionLedger): SessionLedger {
     const ledger = new SessionLedger(raw.sessionId);
     ledger.workbookMeta = raw.workbookMeta ? structuredClone(raw.workbookMeta) : null;
+    for (const [wbId, meta] of raw.workbookMetas ?? []) {
+      ledger.workbookMetas.set(wbId, structuredClone(meta));
+    }
+    for (const wb of raw.workbooks ?? []) {
+      ledger.workbooks.set(wb.workbook_id, structuredClone(wb));
+    }
     ledger.exploreCallCount = Number(raw.exploreCallCount ?? 0);
     ledger.criticUnresolvedConflict = Boolean(raw.criticUnresolvedConflict);
     ledger.currentPlan = raw.currentPlan ? structuredClone(raw.currentPlan) : null;
+    ledger.lastReportDesignPlan = raw.lastReportDesignPlan
+      ? structuredClone(raw.lastReportDesignPlan)
+      : null;
 
     for (const tv of raw.tableVersions ?? []) {
       const copy = structuredClone(tv);
+      if (!copy.workbook_id) {
+        copy.workbook_id = "wb_01";
+      }
       ledger.tableVersions.push(copy);
       if (copy.toolCallId) {
         ledger.toolCallToTableVersion.set(copy.toolCallId, copy);
@@ -291,6 +404,15 @@ export class SessionLedger {
     }
     for (const d of raw.deliverables ?? []) {
       ledger.deliverables.push(structuredClone(d));
+    }
+    for (const td of raw.transformDeliverables ?? []) {
+      ledger.transformDeliverables.push(structuredClone(td));
+    }
+    for (const [k, v] of raw.unresolvedWriteGateFailures ?? []) {
+      ledger.unresolvedWriteGateFailures.set(k, structuredClone(v));
+    }
+    for (const [k, v] of raw.writeGateFailuresByFile ?? []) {
+      ledger.writeGateFailuresByFile.set(k, Number(v));
     }
     for (const v of raw.criticVerdicts ?? []) {
       ledger.criticVerdicts.push(structuredClone(v));
@@ -323,12 +445,22 @@ export class SessionLedger {
         if (envelope.status === "ok") {
           this.exploreCallCount += 1;
           const data = envelope.data as InspectWorkbookData;
-          this.workbookMeta = {
+          const wbId = data.workbook_id ?? "wb_01";
+          const meta: WorkbookMetaRecord = {
+            workbook_id: wbId,
             format: data.format,
             workbook_name: data.workbook_name,
             has_complex_objects: data.has_complex_objects ?? {},
+            fast_path: data.fast_path,
             sheets: data.sheets ?? [],
           };
+          this.workbookMetas.set(wbId, meta);
+          if (wbId === "wb_01" || !this.workbookMeta) {
+            this.workbookMeta = meta;
+          }
+          if (Array.isArray(data.workbooks)) {
+            this.mergeWorkbookOverview(data.workbooks);
+          }
           for (const sheet of data.sheets ?? []) {
             if (
               sheet.hidden_rows > 0 ||
@@ -339,6 +471,7 @@ export class SessionLedger {
               envelope.gates_and_traps.length > 0
             ) {
               this.upsertTouchedHazard({
+                workbook_id: wbId,
                 tool: "inspect_workbook",
                 sheet: sheet.name,
                 range: sheet.dimensions ?? undefined,
@@ -413,6 +546,7 @@ export class SessionLedger {
               : (existingActive ? existingActive.version + 1 : 1);
 
           const rec: NormalizedTableRecord = {
+            workbook_id: data.workbook_id ?? params.workbook_id ?? "wb_01",
             table_id: tableId,
             table_name: data.table_name ?? params.table_name ?? tableId,
             version,
@@ -431,6 +565,21 @@ export class SessionLedger {
             gate_verdicts: data.gate_verdicts ?? [],
             table_traps: data.table_traps ?? [],
             gate_overrides: gateOverrides,
+            normalize_params: {
+              ...(params.header_rows ? { header_rows: [...params.header_rows] } : {}),
+              ...(params.unit_map ? { unit_map: { ...params.unit_map } } : {}),
+              ...(params.exclude_rows ? { exclude_rows: [...params.exclude_rows] } : {}),
+              ...(params.include_hidden_rows !== undefined
+                ? { include_hidden_rows: params.include_hidden_rows }
+                : {}),
+              ...(params.summary_row_strategy
+                ? { summary_row_strategy: params.summary_row_strategy }
+                : {}),
+              ...(params.transpose !== undefined ? { transpose: params.transpose } : {}),
+              ...(params.row_header_cols ? { row_header_cols: [...params.row_header_cols] } : {}),
+              ...(params.hierarchy_col !== undefined ? { hierarchy_col: params.hierarchy_col } : {}),
+              ...(params.unpivot ? { unpivot: structuredClone(params.unpivot) } : {}),
+            },
             toolCallId,
           };
 
@@ -504,6 +653,64 @@ export class SessionLedger {
         break;
       }
 
+      case "transform_workbook": {
+        const params = (args ?? {}) as Partial<TransformWorkbookParams>;
+        const data = (envelope.data ?? {}) as Partial<TransformWorkbookData>;
+        if ((envelope.status === "ok" || envelope.status === "soft_blocked") && data.post_write_gate) {
+          const filename = data.filename ?? params.output_filename ?? "derived_workbook.xlsx";
+          const key = normalizeWriteOutputKey(filename);
+          const prevFails = this.writeGateFailuresByFile.get(key) ?? 0;
+          const isGateFail = envelope.status === "soft_blocked" || data.post_write_gate.status === "FAIL";
+          const attempt = prevFails + 1;
+          const rec: TransformDeliverableRecord = {
+            filename,
+            deliverable_path: data.deliverable_path ?? null,
+            description: data.description ?? params.description ?? "",
+            write_mode_requested: data.write_mode_requested ?? params.write_mode ?? "clean_rebuild",
+            write_mode_applied: data.write_mode_applied ?? params.write_mode ?? "clean_rebuild",
+            recalc_status: data.recalc_status ?? "no_formulas",
+            post_write_gate_status: data.post_write_gate.status,
+            failures: structuredClone(data.post_write_gate.failures ?? []),
+            warnings: structuredClone(data.post_write_gate.warnings ?? []),
+            complex_object_disclosure: data.complex_object_disclosure ?? null,
+            source_unmodified: data.source_unmodified ?? true,
+            attempt,
+            toolCallId,
+          };
+          this.transformDeliverables.push(rec);
+          if (isGateFail) {
+            this.writeGateFailuresByFile.set(key, prevFails + 1);
+            this.unresolvedWriteGateFailures.set(key, rec);
+          } else {
+            this.unresolvedWriteGateFailures.delete(key);
+          }
+        }
+        break;
+      }
+
+      case "generate_report":
+      case "revise_report": {
+        if (envelope.status === "ok") {
+          const data = envelope.data as Partial<ExportDeliverableData> & {
+            cancelled?: boolean;
+            design_plan?: ReportDesignPlan;
+          };
+          if (data.design_plan) {
+            this.lastReportDesignPlan = structuredClone(data.design_plan);
+          }
+          if (!data.cancelled && typeof data.artifact_path === "string" && data.artifact_path.length > 0) {
+            this.deliverables.push({
+              format: "html_report",
+              artifact_path: data.artifact_path,
+              ...(Array.isArray(data.artifacts) ? { artifacts: data.artifacts } : {}),
+              ...(Array.isArray(data.table_ids) ? { table_ids: data.table_ids } : {}),
+              ...(data.source_unmodified !== undefined ? { source_unmodified: data.source_unmodified } : {}),
+            });
+          }
+        }
+        break;
+      }
+
       case "request_clarification": {
         if (envelope.status === "ok") {
           const params = args as RequestClarificationParams;
@@ -520,6 +727,27 @@ export class SessionLedger {
         }
         break;
       }
+    }
+  }
+
+  private mergeWorkbookOverview(items: readonly WorkbookOverviewItem[]): void {
+    for (const item of items) {
+      const existing = this.workbooks.get(item.workbook_id);
+      this.workbooks.set(item.workbook_id, {
+        workbook_id: item.workbook_id,
+        filename: item.filename,
+        format: item.format,
+        sha256: item.sha256,
+        sheet_names: item.sheet_names ?? existing?.sheet_names ?? [],
+        row_counts: item.row_counts ?? existing?.row_counts ?? {},
+        col_counts: item.col_counts ?? existing?.col_counts ?? {},
+        fast_path: item.fast_path ?? existing?.fast_path ?? false,
+        has_complex_objects: item.has_complex_objects ?? existing?.has_complex_objects ?? {},
+        source_kind: item.source_kind ?? existing?.source_kind ?? "uploaded",
+        recalc_status: item.recalc_status ?? existing?.recalc_status ?? null,
+        path: existing?.path ?? "",
+        size_bytes: existing?.size_bytes ?? 0,
+      });
     }
   }
 
@@ -604,6 +832,8 @@ export class SessionLedger {
       reconciliation_mismatches: snapshot.reconciliation_mismatches,
       ambiguity_points: snapshot.ambiguity_points,
       deliverables: [...this.deliverables],
+      transform_deliverables: this.transformDeliverables.map((r) => structuredClone(r)),
+      unresolved_write_gate_failures: this.getUnresolvedWriteGateFailures(),
       critic_verdicts: snapshot.critic_verdicts,
       critic_unresolved_conflict: snapshot.critic_unresolved_conflict,
       unverified_by_sql: snapshot.unverified_by_sql,

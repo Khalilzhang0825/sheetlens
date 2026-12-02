@@ -481,8 +481,58 @@ def detect_summary_rows(
 # ---------------------------------------------------------------------------
 
 
+def _discover_fast_path_sheet(sheet: SheetData) -> SheetMap:
+    fp = sheet.fast_path
+    assert fp is not None
+    regions: list[TableRegion] = []
+    if fp.max_row > 0 and fp.max_col > 0:
+        head_rows, _ = fp.fetch_page(1, min(fp.max_row, 20), min_col=1, max_col=fp.max_col, limit=20)
+        header_rows: list[int] = [head_rows[0][0]] if head_rows else [1]
+        tail_start = max(header_rows[-1] + 1, fp.max_row - 5)
+        tail_rows, _ = fp.fetch_page(tail_start, fp.max_row, min_col=1, max_col=fp.max_col, limit=10)
+        summary_rows: list[SummaryRowRef] = []
+        for rnum, recs in tail_rows:
+            for rec in recs[:3]:
+                if isinstance(rec.value, str):
+                    lvl = classify_summary_label(rec.value)
+                    if lvl is not None:
+                        summary_rows.append(SummaryRowRef(row=rnum, level=lvl, label=rec.value.strip()))
+                        break
+        regions.append(
+            TableRegion(
+                region_id=f"{sheet.name}!R1",
+                range=range_ref(1, 1, fp.max_row, fp.max_col),
+                header_rows=header_rows,
+                title_rows=[],
+                summary_rows=summary_rows,
+                footnote_rows=[],
+            )
+        )
+
+    return SheetMap(
+        name=sheet.name,
+        index=sheet.index,
+        state=sheet.state,  # type: ignore[arg-type]
+        dimensions=sheet.dimensions,
+        max_row=sheet.max_row,
+        max_col=sheet.max_col,
+        hidden_rows=len(sheet.hidden_rows),
+        hidden_cols=len(sheet.hidden_cols),
+        filtered_rows=len(sheet.filtered_rows),
+        merged_ranges=0,
+        formula_errors=len(fp.error_cells),
+        uncached_formulas=0,
+        comments=0,
+        regions=regions,
+        context_notes=[],
+    )
+
+
 def discover_sheet(sheet: SheetData) -> SheetMap:
     """Segment one :class:`SheetData` into a compact :class:`SheetMap`."""
+    if sheet.fast_path is not None:
+        return _discover_fast_path_sheet(sheet)
+
     grid = _GridIndex.build(sheet)
     bounds = grid.tight_bounds(1, 1, sheet.max_row, sheet.max_col) if sheet.max_row and sheet.max_col else None
     regions: list[TableRegion] = []

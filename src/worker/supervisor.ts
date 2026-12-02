@@ -4,11 +4,24 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   ERROR_CODES,
+  type AddWorkbookData,
+  type AddWorkbookParams,
+  type DeliverableGridData,
+  type DeliverableGridParams,
+  type ListWorkbooksData,
   type PingData,
+  type PromoteWorkbookData,
+  type PromoteWorkbookParams,
+  type ReconcileTablesParams,
+  type ReconciliationSummaryData,
+  type RemoveWorkbookData,
+  type RemoveWorkbookParams,
   type RuntimeContext,
   type ToolEnvelope,
   type ViewportSliceData,
   type ViewportSliceParams,
+  type WorkbookDiffData,
+  type WorkbookDiffParams,
   type WorkerRequest,
   type WorkerResponse,
 } from "../contracts.js";
@@ -38,6 +51,43 @@ export interface WorkerSupervisorOptions {
 export interface WorkerCallOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
+}
+
+export interface VerifyReportHtmlWorkerParams {
+  html: string;
+  query_snapshots?: Array<Record<string, unknown>>;
+  artifact_path?: string;
+  run_visual_check?: boolean;
+}
+
+export interface VerifyReportHtmlWorkerIssue {
+  code: string;
+  severity: "error" | "warn";
+  message: string;
+  detail?: string | null;
+}
+
+export interface VerifyReportHtmlWorkerMetrics {
+  bound_metric_count: number;
+  kpi_count: number;
+  unbound_kpi_count: number;
+  svg_count: number;
+  has_design_plan: boolean;
+  has_print_css: boolean;
+  has_audit_appendix: boolean;
+  has_closing_html: boolean;
+  external_url_count: number;
+  byte_length: number;
+  visual_check: string;
+}
+
+export interface VerifyReportHtmlWorkerData {
+  passed: boolean;
+  status: "PASS" | "FAIL";
+  issues: VerifyReportHtmlWorkerIssue[];
+  visual_check: string;
+  metrics: VerifyReportHtmlWorkerMetrics;
+  artifact_path?: string | null;
 }
 
 export class WorkerError extends Error {
@@ -286,8 +336,11 @@ export class WorkerSupervisor {
         detail,
       });
     })()
-      .catch(() => {
-        // Surfaced on next call() via ensureStarted()
+      .catch((err: unknown) => {
+        // Record respawn error in stderr tail; surfaced on next call() via ensureStarted()
+        this.appendStderr(
+          `[supervisor] worker respawn failed: ${err instanceof Error ? err.message : String(err)}\n`,
+        );
       })
       .finally(() => {
         this.startPromise = undefined;
@@ -509,6 +562,96 @@ export class WorkerSupervisor {
     options?: WorkerCallOptions,
   ): Promise<ToolEnvelope<ViewportSliceData>> {
     return this.call<ViewportSliceData>("_viewport_slice", params, undefined, options);
+  }
+
+  async deliverableGrid(
+    params: DeliverableGridParams,
+    options?: WorkerCallOptions,
+  ): Promise<ToolEnvelope<DeliverableGridData>> {
+    return this.call<DeliverableGridData>(
+      "_deliverable_grid",
+      params as unknown as Record<string, unknown>,
+      undefined,
+      options,
+    );
+  }
+
+  async addWorkbook(
+    params: AddWorkbookParams,
+    options?: WorkerCallOptions,
+  ): Promise<ToolEnvelope<AddWorkbookData>> {
+    return this.call<AddWorkbookData>(
+      "_add_workbook",
+      params as unknown as Record<string, unknown>,
+      undefined,
+      options,
+    );
+  }
+
+  async removeWorkbook(
+    params: RemoveWorkbookParams,
+    options?: WorkerCallOptions,
+  ): Promise<ToolEnvelope<RemoveWorkbookData>> {
+    return this.call<RemoveWorkbookData>(
+      "_remove_workbook",
+      params as unknown as Record<string, unknown>,
+      undefined,
+      options,
+    );
+  }
+
+  async listWorkbooks(options?: WorkerCallOptions): Promise<ToolEnvelope<ListWorkbooksData>> {
+    return this.call<ListWorkbooksData>("_list_workbooks", {}, undefined, options);
+  }
+
+  async promoteWorkbook(
+    params: PromoteWorkbookParams,
+    options?: WorkerCallOptions,
+  ): Promise<ToolEnvelope<PromoteWorkbookData>> {
+    return this.call<PromoteWorkbookData>(
+      "_promote_workbook",
+      params as unknown as Record<string, unknown>,
+      undefined,
+      options,
+    );
+  }
+
+  async workbookDiff(
+    params: WorkbookDiffParams,
+    runtime?: RuntimeContext,
+    options?: WorkerCallOptions,
+  ): Promise<ToolEnvelope<WorkbookDiffData>> {
+    return this.call<WorkbookDiffData>(
+      "_workbook_diff",
+      params as unknown as Record<string, unknown>,
+      runtime,
+      options,
+    );
+  }
+
+  async reconcileTables(
+    params: ReconcileTablesParams,
+    runtime?: RuntimeContext,
+    options?: WorkerCallOptions,
+  ): Promise<ToolEnvelope<ReconciliationSummaryData>> {
+    return this.call<ReconciliationSummaryData>(
+      "_reconcile_tables",
+      params as unknown as Record<string, unknown>,
+      runtime,
+      options,
+    );
+  }
+
+  async verifyReportHtml(
+    params: VerifyReportHtmlWorkerParams,
+    options?: WorkerCallOptions,
+  ): Promise<ToolEnvelope<VerifyReportHtmlWorkerData>> {
+    return this.call<VerifyReportHtmlWorkerData>(
+      "_verify_report_html",
+      params as unknown as Record<string, unknown>,
+      undefined,
+      options,
+    );
   }
 
   async close(): Promise<void> {

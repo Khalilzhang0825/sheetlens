@@ -1,13 +1,17 @@
 {
   "name": "sheetlens",
-  "version": "0.1.0",
+  "version": "2.0.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
-  "description": "Autonomous messy-spreadsheet investigation and verifiable analysis agent built on Pi Agent Core",
+  "description": "SheetLens v2 — Enterprise Dirty-Spreadsheet Intelligent Workbench (Audit · Compute · Transform · Report) with protocol-enforced guardrails & BYOK web canvas",
   "scripts": {
     "cli": "tsx src/cli/index.ts",
     "eval": "tsx src/eval/cli.ts",
+    "eval:track4": "tsx src/eval/track4-cli.ts",
     "web": "tsx src/web/server.ts",
+    "web:dev": "npm --prefix web run dev",
+    "web:build": "npm --prefix web run build",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
     "test": "vitest run"
   },

@@ -12,18 +12,31 @@ import type { Api, AssistantMessage, Model, ToolResultMessage } from "@earendil-
 import {
   ERROR_CODES,
   UPDATE_PLAN_TOOL_NAME,
+  type AddWorkbookData,
+  type AddWorkbookParams,
   type CriticVerdictRecord,
   type ExportDeliverableParams,
+  type InspectWorkbookData,
   type NormalizeRegionParams,
   type PeekRegionData,
   type PlanSnapshot,
+  type PromoteWorkbookData,
+  type PromoteWorkbookParams,
   type QueryCanonicalParams,
+  type ReconcileTablesParams,
+  type ReconciliationSummaryData,
+  type RemoveWorkbookData,
   type RequestClarificationData,
   type RequestClarificationParams,
   type SearchWorkbookData,
   type SearchWorkbookParams,
   type ToolEnvelope,
+  type TransformWorkbookData,
+  type TransformWorkbookParams,
   type UpdatePlanParams,
+  type WorkbookDiffData,
+  type WorkbookDiffParams,
+  type WorkbookEntryInfo,
 } from "../contracts.js";
 import { WorkerSupervisor, type WorkerSupervisorOptions } from "../worker/supervisor.js";
 import type { ClarificationHandler } from "./clarification.js";
@@ -53,6 +66,40 @@ import {
   loadWorkbookMemory,
   rememberCaliber as appendCaliberMemory,
 } from "./memory.js";
+import {
+  discoverPlaybooks,
+  formatPlaybookContextMessage,
+  LOAD_PLAYBOOK_TOOL_NAME,
+  type PlaybookCatalogEntry,
+  type PlaybookDocument,
+  type PlaybookRegistry,
+} from "./playbooks.js";
+import {
+  detectRecipeSchemaDrift,
+  exportTableRecipe,
+  formatRecipeContextMessage,
+  type RecipeCurrentWorkbookSchema,
+  type RecipeSchemaDriftReport,
+  type TableRecipe,
+} from "./recipe.js";
+import type {
+  ReferenceStyleInput,
+  ReferenceStyleSummary,
+  ReportDesignPlan,
+} from "./report-bundle.js";
+import {
+  createGenerateReportTool,
+  createReviseReportTool,
+  createWorkerReportHtmlVerifier,
+  DEFAULT_REPORT_DESIGNER_MAX_STEPS,
+  GENERATE_REPORT_TOOL_NAME,
+  REVISE_REPORT_TOOL_NAME,
+  type ActiveRecipeHook,
+  type GenerateReportParams,
+  type ReportHtmlVerifier,
+  type ReviseReportParams,
+} from "./report-designer.js";
+import { ReportVersionStore, type ReportVersionRecord } from "./report-versions.js";
 import {
   buildResumedContextMessages,
   computeFileSha256Safe,
@@ -88,7 +135,7 @@ export const INTERACTIVE_COMMUNICATION_GUIDANCE = `User-Facing Communication & F
    - Use \`## 异常与风险提醒\` (or \`## Anomalies & Data Risks\`) when hidden rows, subtotal mismatches, missing values, formula errors, or outliers were spotted.
    - Use \`## 建议与后续操作\` (or \`## Next Steps\`) with concise actionable recommendations.
 3. Everyday Clarification Prompts: Whenever you call request_clarification, explain clearly in plain business terms: (a) what exact numbers or anomaly you found in which sheet/row, (b) what business rule you need the user to confirm, and (c) how each option affects the final result—so a non-technical user can decide immediately.
-4. Executive HTML Report Export: Whenever the user asks for an HTML report or shareable briefing, invoke export_deliverable(format="html_report") with a clear conclusion-driven title, 2-4 high-signal kpi_cards, and well-structured sections pairing tables with honest bar/line charts (all values bound via {{q_XX[row].col}} slots).`;
+4. Executive HTML Report Export & Surgical Revision: Whenever the user asks for a custom HTML report, briefing, or executive deck, invoke \`generate_report\` with verified \`query_ids\`, audience, 3 headline conclusions, and planned charts (it automatically runs Outline-First confirmation on open-ended requests and drives the isolated Report Designer subagent). For follow-up tweaks to an existing generated report (colors, copy, layout, or extra charts), invoke \`revise_report\` directly on the latest snapshot instead of re-ingesting tables from scratch. Use \`export_deliverable\` for CSV/XLSX/annotated copies or legacy fixed-schema exports.`;
 
 export type ThinkingLevelOption = ThinkingLevel | "auto";
 export type SheetLensRuntimeMode = "interactive" | "eval";
@@ -131,6 +178,7 @@ export interface SheetLensRuntimeOptions {
   sessionId?: string;
   sessionDir?: string;
   workbookPath?: string;
+  additionalWorkbooks?: Array<string | AddWorkbookParams>;
   mode?: SheetLensRuntimeMode;
   model?: Model<Api>;
   thinkingLevel?: ThinkingLevelOption;
@@ -141,6 +189,8 @@ export interface SheetLensRuntimeOptions {
   searchFoldAfterTurns?: number;
   searchMaxChars?: number;
   enablePlanTool?: boolean;
+  enableTransformTool?: boolean;
+  maxWriteRetries?: number;
   autoCompact?: boolean;
   autoCompactRatio?: number;
   thrashingRatio?: number;
@@ -150,6 +200,20 @@ export interface SheetLensRuntimeOptions {
   persistSession?: boolean;
   enableMemory?: boolean;
   memoryDir?: string;
+  enablePlaybooks?: boolean;
+  playbooksDir?: string;
+  builtinPlaybooksDir?: string;
+  preloadPlaybooks?: string[];
+  enableReportDesigner?: boolean;
+  reportModel?: Model<Api>;
+  reportStreamFn?: StreamFn;
+  reportGetApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
+  reportMaxSteps?: number;
+  reportHtmlVerifier?: ReportHtmlVerifier;
+  activeRecipe?: ActiveRecipeHook;
+  recipe?: TableRecipe;
+  referenceStyle?: ReferenceStyleInput | ReferenceStyleSummary;
+  onReportDesignerEvent?: (event: AgentEvent) => void | Promise<void>;
   workspaceRoot?: string;
   systemPrompt?: string;
   getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
@@ -191,6 +255,17 @@ export interface SheetLensRunResult {
 
 export interface SheetLensCompactResult extends CompactContextResult {
   thrashingGuarded: boolean;
+}
+
+export interface ApplyRecipeOptions {
+  currentSchemas?: RecipeCurrentWorkbookSchema[];
+  inspectCurrentWorkbooks?: boolean;
+}
+
+export interface ApplyRecipeResult {
+  recipe: TableRecipe;
+  driftReport: RecipeSchemaDriftReport;
+  preloadedPlaybooks: string[];
 }
 
 function extractTextFromAssistant(message: AssistantMessage | undefined): string {
@@ -256,6 +331,23 @@ export function formatAuditTrailerMarkdown(trailer: MechanicalAuditTrailer): str
     }
   }
 
+  if ((trailer.unresolved_write_gate_failures?.length ?? 0) > 0) {
+    lines.push("");
+    lines.push("> [!WARNING] WRITE_GATE_UNRESOLVED_FAILURE");
+    lines.push(
+      "> Derived Workbook Post-Write Gate still returned FAIL after bounded retries. Review the unresolved failures below before using any generated spreadsheet:",
+    );
+    for (const rec of trailer.unresolved_write_gate_failures) {
+      const failText =
+        rec.failures.length > 0
+          ? rec.failures.map((f) => `[${f.check_id}] ${f.message}`).join("; ")
+          : "Post-Write Gate failed";
+      lines.push(
+        `> - ${rec.filename} (attempt ${rec.attempt}, mode=${rec.write_mode_applied}, recalc=${rec.recalc_status}): ${failText}`,
+      );
+    }
+  }
+
   if (trailer.unverified_by_sql && trailer.touched_region_hazards.length > 0) {
     lines.push("- touched_region_hazards:");
     for (const h of trailer.touched_region_hazards) {
@@ -298,21 +390,29 @@ function resolveSafeMemoryDir(options: SheetLensRuntimeOptions, sessionDir: stri
  * manages token-aware compaction, rollout persistence, workbook memory, and
  * appends the mechanical Audit Trailer.
  */
+export const DEFAULT_MAX_WRITE_RETRIES = 2;
+
 export class SheetLensRuntime {
   readonly sessionId: string;
   readonly sessionDir: string;
   readonly workbookPath?: string;
   readonly mode: SheetLensRuntimeMode;
   readonly enablePlanTool: boolean;
+  readonly enableTransformTool: boolean;
   readonly enableMemory: boolean;
-  readonly effectiveThinkingLevel: ThinkingLevel;
+  readonly enablePlaybooks: boolean;
+  readonly enableReportDesigner: boolean;
+  readonly playbookRegistry: PlaybookRegistry;
+  effectiveThinkingLevel: ThinkingLevel;
   readonly ledger: SessionLedger;
   readonly supervisor: WorkerSupervisor;
   readonly clarificationHandler: ClarificationHandler;
   readonly agent: Agent;
   readonly sessionStore?: SessionStore;
+  readonly reportVersions: ReportVersionStore;
 
   private readonly maxTurns: number;
+  private readonly maxWriteRetries: number;
   private readonly peekFoldAfterTurns: number;
   private readonly searchFoldAfterTurns: number;
   private readonly searchMaxChars: number;
@@ -320,16 +420,31 @@ export class SheetLensRuntime {
   private readonly autoCompactRatio: number;
   private readonly thrashingRatio: number;
   private readonly verify: boolean;
-  private readonly verifyPolicy: SheetLensVerifyPolicy;
+  private verifyPolicy: SheetLensVerifyPolicy;
   private readonly maxCriticRetries: number;
-  private readonly primaryModel: Model<Api>;
-  private readonly primaryStreamFn: StreamFn;
-  private readonly criticModel: Model<Api>;
-  private readonly criticStreamFn: StreamFn;
+  private primaryModel: Model<Api>;
+  private primaryStreamFn: StreamFn;
+  private criticModel: Model<Api>;
+  private criticStreamFn: StreamFn;
   private readonly criticMaxSteps: number;
   private readonly criticSystemPrompt?: string;
   private readonly getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
   private readonly onCriticEvent?: (event: AgentEvent) => void | Promise<void>;
+  private readonly onReportDesignerEvent?: (event: AgentEvent) => void | Promise<void>;
+  private reportModel: Model<Api>;
+  private reportStreamFn: StreamFn;
+  private reportGetApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
+  private readonly reportMaxSteps: number;
+  private reportHtmlVerifier?: ReportHtmlVerifier;
+  private readonly defaultWorkerReportVerifier: ReportHtmlVerifier;
+  private activeRecipe?: ActiveRecipeHook;
+  private appliedRecipe?: TableRecipe;
+  private appliedRecipeDriftReport?: RecipeSchemaDriftReport;
+  private pendingRecipeContextMessage: string | null = null;
+  private initialRecipePending?: TableRecipe;
+  private readonly playbooksOptions: { builtinDir?: string; customDir?: string; explicitDisabled: boolean };
+  private lazyPlaybookRegistry?: PlaybookRegistry;
+  private referenceStyle?: ReferenceStyleInput | ReferenceStyleSummary;
   private readonly runtimeListeners = new Set<(event: SheetLensRuntimeEvent) => void | Promise<void>>();
   private readonly memoryDir: string;
   private readonly workspaceRoot?: string;
@@ -350,12 +465,42 @@ export class SheetLensRuntime {
   private criticThinkingStartMs: number | null = null;
   private readonly pendingToolArgs = new Map<string, unknown>();
   private readonly turnToolsCalled = new Set<string>();
+  private readonly initialAdditionalWorkbooks: AddWorkbookParams[];
+  private initialWorkbooksSynced = false;
+  private readonly loadedPlaybooks = new Set<string>();
+  private readonly pendingPreloadPlaybooks: string[] = [];
 
   constructor(options: SheetLensRuntimeOptions) {
     this.mode =
       options.mode ?? (options.clarificationHandler.mode === "eval_auto" ? "eval" : "interactive");
     this.enablePlanTool = options.enablePlanTool ?? this.mode === "interactive";
+    this.enableTransformTool = options.enableTransformTool ?? this.mode === "interactive";
     this.enableMemory = options.enableMemory ?? this.mode === "interactive";
+    this.enablePlaybooks =
+      options.enablePlaybooks ??
+      (this.mode === "interactive" ||
+        Boolean(options.preloadPlaybooks?.length) ||
+        Boolean(options.recipe?.playbooks?.length));
+    this.playbooksOptions = {
+      builtinDir: options.builtinPlaybooksDir,
+      customDir: options.playbooksDir,
+      explicitDisabled: options.enablePlaybooks === false,
+    };
+    this.enableReportDesigner = options.enableReportDesigner ?? this.mode === "interactive";
+    this.playbookRegistry = this.enablePlaybooks
+      ? discoverPlaybooks({
+          builtinDir: options.builtinPlaybooksDir,
+          customDir: options.playbooksDir,
+        })
+      : discoverPlaybooks({ builtinDir: "", customDir: null });
+    if (options.preloadPlaybooks?.length) {
+      for (const name of options.preloadPlaybooks) {
+        const trimmed = name.trim();
+        if (trimmed && !this.pendingPreloadPlaybooks.includes(trimmed)) {
+          this.pendingPreloadPlaybooks.push(trimmed);
+        }
+      }
+    }
 
     const store =
       options.sessionStore ??
@@ -405,6 +550,7 @@ export class SheetLensRuntime {
     }
 
     this.maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
+    this.maxWriteRetries = options.maxWriteRetries ?? DEFAULT_MAX_WRITE_RETRIES;
     this.peekFoldAfterTurns = options.peekFoldAfterTurns ?? DEFAULT_PEEK_FOLD_AFTER_TURNS;
     this.searchFoldAfterTurns = options.searchFoldAfterTurns ?? this.peekFoldAfterTurns;
     this.searchMaxChars = options.searchMaxChars ?? DEFAULT_SEARCH_MAX_CHARS;
@@ -422,6 +568,24 @@ export class SheetLensRuntime {
     this.criticMaxSteps = options.criticMaxSteps ?? DEFAULT_CRITIC_MAX_STEPS;
     this.criticSystemPrompt = options.criticSystemPrompt;
     this.getApiKey = options.getApiKey;
+    this.reportModel = options.reportModel ?? this.primaryModel;
+    this.reportStreamFn = options.reportStreamFn ?? options.streamFn;
+    this.reportGetApiKey = options.reportGetApiKey ?? options.getApiKey;
+    this.reportMaxSteps = options.reportMaxSteps ?? DEFAULT_REPORT_DESIGNER_MAX_STEPS;
+    this.reportHtmlVerifier = options.reportHtmlVerifier;
+    this.activeRecipe = options.recipe ?? options.activeRecipe;
+    if (options.recipe) {
+      this.appliedRecipe = structuredClone(options.recipe);
+      this.initialRecipePending = structuredClone(options.recipe);
+      for (const pb of options.recipe.playbooks ?? []) {
+        const trimmed = pb.trim();
+        if (trimmed && !this.pendingPreloadPlaybooks.includes(trimmed)) {
+          this.pendingPreloadPlaybooks.push(trimmed);
+        }
+      }
+    }
+    this.referenceStyle = options.referenceStyle;
+    this.onReportDesignerEvent = options.onReportDesignerEvent;
     this.effectiveThinkingLevel = resolveEffectiveThinkingLevel(
       options.thinkingLevel,
       this.primaryModel,
@@ -434,18 +598,56 @@ export class SheetLensRuntime {
     this.clarificationHandler = options.clarificationHandler;
     this.memoryDir = resolveSafeMemoryDir(options, this.sessionDir);
     this.workspaceRoot = options.workspaceRoot;
+    this.initialAdditionalWorkbooks = (options.additionalWorkbooks ?? []).map((entry) =>
+      typeof entry === "string" ? { path: entry } : { ...entry },
+    );
 
     this.supervisor = new WorkerSupervisor({
       ...options.supervisorOptions,
       sessionDir: this.sessionDir,
       workbookPath: this.workbookPath,
     });
+    this.reportVersions = new ReportVersionStore(this.sessionDir);
+    this.defaultWorkerReportVerifier = createWorkerReportHtmlVerifier(this.supervisor);
+
+    const reportToolDeps = {
+      ledger: this.ledger,
+      sessionDir: this.sessionDir,
+      versionStore: this.reportVersions,
+      clarificationHandler: this.clarificationHandler,
+      playbookRegistry: this.enablePlaybooks ? this.playbookRegistry : undefined,
+      getModel: () => this.reportModel,
+      getStreamFn: () => this.reportStreamFn,
+      getApiKey: () => this.reportGetApiKey,
+      getThinkingLevel: () => this.effectiveThinkingLevel,
+      getMaxSteps: () => this.reportMaxSteps,
+      getVerifier: () => this.reportHtmlVerifier ?? this.defaultWorkerReportVerifier,
+      getActiveRecipe: () => this.activeRecipe,
+      getReferenceStyle: () => this.referenceStyle,
+      onStageEvent: async (ev: Parameters<NonNullable<typeof options.onRuntimeEvent>>[0]) => {
+        await this.emitRuntimeEvent(ev);
+      },
+      onDesignerEvent: this.onReportDesignerEvent,
+    };
+
+    const extraRuntimeTools = this.enableReportDesigner
+      ? [
+          createGenerateReportTool(reportToolDeps),
+          createReviseReportTool(reportToolDeps),
+        ]
+      : [];
 
     const tools = createSheetLensTools({
       supervisor: this.supervisor,
       ledger: this.ledger,
       clarificationHandler: this.clarificationHandler,
       includePlanTool: this.enablePlanTool,
+      includeTransformTool: this.enableTransformTool,
+      playbookRegistry: this.enablePlaybooks ? this.playbookRegistry : undefined,
+      onPlaybookLoaded: async (doc) => {
+        await this.recordPlaybookLoaded(doc, "tool");
+      },
+      extraTools: extraRuntimeTools,
     });
 
     const basePrompt = options.systemPrompt ?? DEFAULT_ANALYST_SYSTEM_PROMPT;
@@ -455,6 +657,16 @@ export class SheetLensRuntime {
     }
     if (this.enablePlanTool && !basePrompt.includes(UPDATE_PLAN_TOOL_NAME)) {
       promptParts.push(UPDATE_PLAN_INSTRUCTION);
+    }
+    if (
+      this.enablePlaybooks &&
+      this.playbookRegistry.size > 0 &&
+      !basePrompt.includes(LOAD_PLAYBOOK_TOOL_NAME)
+    ) {
+      const catalogPrompt = this.playbookRegistry.formatCatalogForSystemPrompt();
+      if (catalogPrompt) {
+        promptParts.push(catalogPrompt);
+      }
     }
     const systemPrompt = promptParts.join("\n\n");
 
@@ -526,13 +738,154 @@ export class SheetLensRuntime {
     return this.turnCount;
   }
 
+  get activeReportModel(): Model<Api> {
+    return this.reportModel ?? this.primaryModel;
+  }
+
+  get activeReportStreamFn(): StreamFn {
+    return this.reportStreamFn ?? this.primaryStreamFn;
+  }
+
+  /**
+   * Applies per-request BYOK model, streamFn, reasoning effort, verify policy, and optional
+   * dedicated Report Designer model override in-memory without mutating process.env or disk.
+   */
+  configureModelAndStream(opts: {
+    model?: Model<Api>;
+    streamFn?: StreamFn;
+    criticModel?: Model<Api>;
+    criticStreamFn?: StreamFn;
+    reportModel?: Model<Api>;
+    reportStreamFn?: StreamFn;
+    thinkingLevel?: ThinkingLevelOption;
+    verifyPolicy?: SheetLensVerifyPolicy;
+  }): void {
+    if (opts.model) {
+      this.primaryModel = opts.model;
+      this.agent.state.model = opts.model;
+      if (!opts.criticModel) {
+        this.criticModel = opts.model;
+      }
+    }
+    if (opts.streamFn) {
+      this.primaryStreamFn = opts.streamFn;
+      this.agent.streamFunction = opts.streamFn;
+      if (!opts.criticStreamFn) {
+        this.criticStreamFn = opts.streamFn;
+      }
+    }
+    if (opts.criticModel) {
+      this.criticModel = opts.criticModel;
+    }
+    if (opts.criticStreamFn) {
+      this.criticStreamFn = opts.criticStreamFn;
+    }
+    if (opts.reportModel !== undefined) {
+      this.reportModel = opts.reportModel;
+    }
+    if (opts.reportStreamFn !== undefined) {
+      this.reportStreamFn = opts.reportStreamFn;
+    }
+    if (opts.thinkingLevel !== undefined) {
+      this.effectiveThinkingLevel = resolveEffectiveThinkingLevel(
+        opts.thinkingLevel,
+        this.primaryModel,
+        this.mode,
+      );
+      this.agent.state.thinkingLevel = this.effectiveThinkingLevel;
+    }
+    if (opts.verifyPolicy !== undefined) {
+      this.verifyPolicy = opts.verifyPolicy;
+    }
+  }
+
   abort(): void {
     this.wasAborted = true;
     this.agent.abort();
   }
 
   async startWorker() {
-    return this.supervisor.start();
+    const ping = await this.supervisor.start();
+    await this.ensureWorkspaceWorkbooksSynced();
+    return ping;
+  }
+
+  async ensureWorkspaceWorkbooksSynced(): Promise<void> {
+    if (this.initialWorkbooksSynced) {
+      return;
+    }
+    this.initialWorkbooksSynced = true;
+    await this.supervisor.ensureStarted();
+    for (const wb of this.initialAdditionalWorkbooks) {
+      const env = await this.supervisor.addWorkbook(wb);
+      if (env.status === "ok" && Array.isArray(env.data?.workbooks)) {
+        this.ledger.syncWorkbooks(env.data.workbooks);
+      } else {
+        throw new Error(
+          `Failed to register additional workbook '${wb.path}': ${env.error_code ?? env.status} ${JSON.stringify(env.data)}`,
+        );
+      }
+    }
+    const listed = await this.supervisor.listWorkbooks();
+    if (listed.status === "ok" && Array.isArray(listed.data?.workbooks)) {
+      this.ledger.syncWorkbooks(listed.data.workbooks);
+    }
+  }
+
+  async addWorkbook(params: AddWorkbookParams | string): Promise<ToolEnvelope<AddWorkbookData>> {
+    await this.ensureWorkspaceWorkbooksSynced();
+    const normalized: AddWorkbookParams = typeof params === "string" ? { path: params } : params;
+    const env = await this.supervisor.addWorkbook(normalized);
+    if (env.status === "ok" && Array.isArray(env.data?.workbooks)) {
+      this.ledger.syncWorkbooks(env.data.workbooks);
+      this.persistLedger();
+    }
+    return env;
+  }
+
+  async removeWorkbook(workbookId: string): Promise<ToolEnvelope<RemoveWorkbookData>> {
+    await this.ensureWorkspaceWorkbooksSynced();
+    const env = await this.supervisor.removeWorkbook({ workbook_id: workbookId });
+    if (env.status === "ok" && Array.isArray(env.data?.workbooks)) {
+      this.ledger.removeWorkbookEntry(workbookId);
+      this.ledger.syncWorkbooks(env.data.workbooks);
+      this.persistLedger();
+    }
+    return env;
+  }
+
+  async listWorkbooks(): Promise<WorkbookEntryInfo[]> {
+    await this.ensureWorkspaceWorkbooksSynced();
+    const env = await this.supervisor.listWorkbooks();
+    if (env.status === "ok" && Array.isArray(env.data?.workbooks)) {
+      this.ledger.syncWorkbooks(env.data.workbooks);
+      return env.data.workbooks;
+    }
+    return this.ledger.listWorkbooks();
+  }
+
+  async promoteWorkbook(params: PromoteWorkbookParams): Promise<ToolEnvelope<PromoteWorkbookData>> {
+    await this.ensureWorkspaceWorkbooksSynced();
+    const env = await this.supervisor.promoteWorkbook(params);
+    if (env.status === "ok" && Array.isArray(env.data?.workbooks)) {
+      this.ledger.syncWorkbooks(env.data.workbooks);
+      this.persistLedger();
+    }
+    return env;
+  }
+
+  async workbookDiff(params: WorkbookDiffParams): Promise<ToolEnvelope<WorkbookDiffData>> {
+    await this.ensureWorkspaceWorkbooksSynced();
+    return this.supervisor.workbookDiff(params, {
+      allowed_tables: this.ledger.getAllowedTables(),
+    });
+  }
+
+  async reconcileTables(params: ReconcileTablesParams): Promise<ToolEnvelope<ReconciliationSummaryData>> {
+    await this.ensureWorkspaceWorkbooksSynced();
+    return this.supervisor.reconcileTables(params, {
+      allowed_tables: this.ledger.getAllowedTables(),
+    });
   }
 
   async close(): Promise<void> {
@@ -542,6 +895,297 @@ export class SheetLensRuntime {
   getEstimatedContextTokens(): { tokens: number; source: "usage" | "heuristic" } {
     const folded = this.foldContextMessages(this.agent.state.messages);
     return estimateContextTokens(folded);
+  }
+
+  private getEffectivePlaybookRegistry(): PlaybookRegistry {
+    if (this.playbookRegistry.size > 0 || this.playbooksOptions.explicitDisabled) {
+      return this.playbookRegistry;
+    }
+    if (!this.lazyPlaybookRegistry) {
+      this.lazyPlaybookRegistry = discoverPlaybooks({
+        builtinDir: this.playbooksOptions.builtinDir,
+        customDir: this.playbooksOptions.customDir,
+      });
+    }
+    return this.lazyPlaybookRegistry;
+  }
+
+  getPlaybookCatalog(): PlaybookCatalogEntry[] {
+    return this.getEffectivePlaybookRegistry().listCatalog();
+  }
+
+  getLoadedPlaybooks(): string[] {
+    return [...this.loadedPlaybooks];
+  }
+
+  preloadPlaybook(name: string): PlaybookDocument | null {
+    const trimmed = name.trim();
+    const doc = this.getEffectivePlaybookRegistry().get(trimmed);
+    if (!doc) {
+      return null;
+    }
+    if (!this.loadedPlaybooks.has(doc.meta.name) && !this.pendingPreloadPlaybooks.includes(doc.meta.name)) {
+      this.pendingPreloadPlaybooks.push(doc.meta.name);
+    }
+    return doc;
+  }
+
+  setActiveRecipe(recipe: ActiveRecipeHook | undefined): void {
+    this.activeRecipe = recipe;
+  }
+
+  getActiveRecipe(): ActiveRecipeHook | undefined {
+    return this.activeRecipe;
+  }
+
+  getAppliedRecipeDriftReport(): RecipeSchemaDriftReport | undefined {
+    return this.appliedRecipeDriftReport ? structuredClone(this.appliedRecipeDriftReport) : undefined;
+  }
+
+  exportRecipe(options?: {
+    name?: string;
+    description?: string;
+    reportDesignPlan?: ReportDesignPlan;
+  }): TableRecipe {
+    const playbooks = [
+      ...this.loadedPlaybooks,
+      ...this.pendingPreloadPlaybooks,
+    ];
+    return exportTableRecipe({
+      ledger: this.ledger,
+      name: options?.name,
+      description: options?.description,
+      playbooks,
+      reportDesignPlan:
+        options?.reportDesignPlan ??
+        this.ledger.lastReportDesignPlan ??
+        this.activeRecipe?.reportDesignPlan,
+    });
+  }
+
+  async applyRecipe(
+    recipe: TableRecipe,
+    options?: ApplyRecipeOptions,
+  ): Promise<ApplyRecipeResult> {
+    const cloned = structuredClone(recipe);
+    this.activeRecipe = cloned;
+    this.appliedRecipe = cloned;
+    this.initialRecipePending = undefined;
+
+    const preloadedPlaybooks: string[] = [];
+    for (const pbName of cloned.playbooks ?? []) {
+      const doc = this.preloadPlaybook(pbName);
+      if (doc) {
+        preloadedPlaybooks.push(doc.meta.name);
+      }
+    }
+
+    let currentSchemas: RecipeCurrentWorkbookSchema[];
+    if (options?.currentSchemas) {
+      currentSchemas = options.currentSchemas;
+    } else if (options?.inspectCurrentWorkbooks === false) {
+      currentSchemas = this.buildSchemasFromLedger();
+    } else {
+      currentSchemas = await this.inspectCurrentWorkbookSchemas(cloned);
+    }
+
+    const driftReport = detectRecipeSchemaDrift(cloned, currentSchemas);
+    this.appliedRecipeDriftReport = driftReport;
+    this.pendingRecipeContextMessage = formatRecipeContextMessage(cloned, driftReport);
+
+    return {
+      recipe: cloned,
+      driftReport,
+      preloadedPlaybooks,
+    };
+  }
+
+  private buildSchemasFromLedger(): RecipeCurrentWorkbookSchema[] {
+    const result: RecipeCurrentWorkbookSchema[] = [];
+    const wbIds = new Set<string>([
+      ...this.ledger.workbooks.keys(),
+      ...this.ledger.workbookMetas.keys(),
+    ]);
+    for (const wbId of [...wbIds].sort((a, b) => a.localeCompare(b))) {
+      const entry = this.ledger.workbooks.get(wbId);
+      const meta = this.ledger.getWorkbookMeta(wbId);
+      const sheetNames = new Set<string>([
+        ...(entry?.sheet_names ?? []),
+        ...(meta?.sheets.map((s) => s.name) ?? []),
+      ]);
+      const sheets: Array<{ sheet: string; columns: string[] }> = [];
+      for (const tbl of this.ledger.activeTables.values()) {
+        if ((tbl.workbook_id || "wb_01") === wbId) {
+          sheetNames.add(tbl.sheet);
+          sheets.push({ sheet: tbl.sheet, columns: tbl.columns.map((c) => c.name) });
+        }
+      }
+      result.push({
+        workbook_id: wbId,
+        filename: entry?.filename ?? meta?.workbook_name,
+        sheet_names: [...sheetNames],
+        sheets,
+      });
+    }
+    return result;
+  }
+
+  private async inspectCurrentWorkbookSchemas(
+    recipe: TableRecipe,
+  ): Promise<RecipeCurrentWorkbookSchema[]> {
+    await this.supervisor.ensureStarted();
+    await this.ensureWorkspaceWorkbooksSynced();
+    const workbooks = await this.listWorkbooks();
+    const schemas: RecipeCurrentWorkbookSchema[] = [];
+
+    const colNumToLetter = (n: number): string => {
+      let col = Math.max(1, n);
+      let out = "";
+      while (col > 0) {
+        const rem = (col - 1) % 26;
+        out = String.fromCharCode(65 + rem) + out;
+        col = Math.floor((col - 1) / 26);
+      }
+      return out;
+    };
+
+    for (let idx = 0; idx < workbooks.length; idx++) {
+      const wb = workbooks[idx];
+      const inspEnv = await this.supervisor.call<InspectWorkbookData>("inspect_workbook", {
+        workbook_id: wb.workbook_id,
+      });
+      if (inspEnv.status !== "ok" || !inspEnv.data) {
+        schemas.push({
+          workbook_id: wb.workbook_id,
+          filename: wb.filename,
+          sheet_names: [...wb.sheet_names],
+          sheets: [],
+        });
+        continue;
+      }
+
+      const sheetMaps = inspEnv.data.sheets ?? [];
+      const sheetMapByName = new Map(sheetMaps.map((s) => [s.name, s]));
+      const expectedSlot =
+        recipe.source_schemas.find((s) => s.workbook_id === wb.workbook_id) ??
+        recipe.source_schemas[idx];
+
+      const targetSheetNames = new Set<string>(
+        (expectedSlot?.sheets ?? []).map((s) => s.sheet),
+      );
+      const inspectedSheets: Array<{ sheet: string; columns: string[] }> = [];
+
+      for (const sheetName of targetSheetNames) {
+        const sm = sheetMapByName.get(sheetName);
+        if (!sm) continue;
+
+        const override = recipe.structural_overrides.find(
+          (ov) =>
+            ov.sheet === sheetName &&
+            (ov.workbook_id === wb.workbook_id || ov.workbook_id === expectedSlot?.workbook_id),
+        );
+        const headerRows =
+          override?.header_rows && override.header_rows.length > 0
+            ? override.header_rows
+            : sm.regions?.[0]?.header_rows && sm.regions[0].header_rows.length > 0
+              ? sm.regions[0].header_rows
+              : [1];
+
+        const minRow = Math.max(1, Math.min(...headerRows));
+        const maxRow = Math.max(minRow, Math.max(...headerRows));
+        const maxCol = Math.min(Math.max(sm.max_col || 1, 1), 100);
+        const range = `A${minRow}:${colNumToLetter(maxCol)}${maxRow}`;
+
+        const peekEnv = await this.supervisor.call<PeekRegionData>("peek_region", {
+          workbook_id: wb.workbook_id,
+          sheet: sheetName,
+          range,
+          max_rows: Math.min(40, maxRow - minRow + 1),
+          include_hidden: true,
+        });
+
+        const columns: string[] = [];
+        if (peekEnv.status === "ok" && peekEnv.data?.rows?.length) {
+          const headerRowSet = new Set(headerRows);
+          const relevantRows = peekEnv.data.rows.filter((r) => headerRowSet.has(r.row));
+          const rowsToUse = relevantRows.length > 0 ? relevantRows : peekEnv.data.rows;
+          const colParts = new Map<string, string[]>();
+          const colOrder: string[] = [];
+          for (const row of rowsToUse) {
+            for (const cell of row.cells) {
+              const colLetter = cell.coord.replace(/\d+$/, "");
+              if (!colParts.has(colLetter)) {
+                colParts.set(colLetter, []);
+                colOrder.push(colLetter);
+              }
+              if (cell.value !== null && cell.value !== undefined) {
+                const txt = String(cell.value).trim();
+                if (txt) {
+                  const arr = colParts.get(colLetter)!;
+                  if (arr[arr.length - 1] !== txt) {
+                    arr.push(txt);
+                  }
+                }
+              }
+            }
+          }
+          for (const colLetter of colOrder) {
+            const joined = (colParts.get(colLetter) ?? []).join("_").trim();
+            if (joined) {
+              columns.push(joined);
+            }
+          }
+        }
+        inspectedSheets.push({ sheet: sheetName, columns });
+      }
+
+      schemas.push({
+        workbook_id: wb.workbook_id,
+        filename: wb.filename,
+        sheet_names: sheetMaps.map((s) => s.name),
+        sheets: inspectedSheets,
+      });
+    }
+
+    return schemas;
+  }
+
+  setReferenceStyle(style: ReferenceStyleInput | ReferenceStyleSummary | undefined): void {
+    this.referenceStyle = style;
+  }
+
+  getReferenceStyle(): ReferenceStyleInput | ReferenceStyleSummary | undefined {
+    return this.referenceStyle;
+  }
+
+  setReportModelOverride(override: {
+    model?: Model<Api>;
+    streamFn?: StreamFn;
+    getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
+  }): void {
+    if (override.model) this.reportModel = override.model;
+    if (override.streamFn) this.reportStreamFn = override.streamFn;
+    if (override.getApiKey !== undefined) this.reportGetApiKey = override.getApiKey;
+  }
+
+  setReportHtmlVerifier(verifier: ReportHtmlVerifier | undefined): void {
+    this.reportHtmlVerifier = verifier;
+  }
+
+  listReportVersions(): ReportVersionRecord[] {
+    return this.reportVersions.listVersions();
+  }
+
+  getActiveReportVersion(): ReportVersionRecord | null {
+    return this.reportVersions.getActiveVersion();
+  }
+
+  getReportVersion(version: number): (ReportVersionRecord & { html: string }) | null {
+    return this.reportVersions.getVersion(version);
+  }
+
+  rollbackReportVersion(version: number): ReportVersionRecord & { html: string } {
+    return this.reportVersions.rollbackTo(version);
   }
 
   rememberCaliber(note: string, caliberType = "manual"): { path: string; entry: string } {
@@ -579,11 +1223,17 @@ export class SheetLensRuntime {
       }
     }
 
+    await this.supervisor.ensureStarted();
+    await this.ensureWorkspaceWorkbooksSynced();
+    if (this.initialRecipePending) {
+      await this.applyRecipe(this.initialRecipePending);
+    }
     await this.injectWorkbookMemoryIfNeeded();
+    await this.injectPreloadedPlaybooksIfNeeded();
+    await this.injectAppliedRecipeIfNeeded();
     this.persistMeta("active");
     this.persistRollout("user_message", { text: userPrompt });
 
-    await this.supervisor.ensureStarted();
     await this.agent.prompt(userPrompt);
 
     let totalTurnCount = this.turnCount;
@@ -629,11 +1279,17 @@ export class SheetLensRuntime {
     this.clarificationTurnAssistantMsg = null;
     this.turnToolsCalled.clear();
 
+    await this.supervisor.ensureStarted();
+    await this.ensureWorkspaceWorkbooksSynced();
+    if (this.initialRecipePending) {
+      await this.applyRecipe(this.initialRecipePending);
+    }
     await this.injectWorkbookMemoryIfNeeded();
+    await this.injectPreloadedPlaybooksIfNeeded();
+    await this.injectAppliedRecipeIfNeeded();
     this.persistMeta("active");
     this.persistRollout("user_message", { text: prompt });
 
-    await this.supervisor.ensureStarted();
     await this.agent.prompt(prompt);
 
     let totalTurnCount = this.turnCount;
@@ -739,6 +1395,112 @@ export class SheetLensRuntime {
     ];
   }
 
+  private async recordPlaybookLoaded(
+    doc: PlaybookDocument,
+    trigger: "tool" | "preload",
+  ): Promise<void> {
+    this.loadedPlaybooks.add(doc.meta.name);
+    await this.emitRuntimeEvent({
+      type: "playbook_loaded",
+      name: doc.meta.name,
+      source: doc.meta.source,
+      trigger,
+      version: doc.meta.version,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  private async injectPreloadedPlaybooksIfNeeded(): Promise<void> {
+    if (this.playbooksOptions.explicitDisabled || this.pendingPreloadPlaybooks.length === 0) {
+      return;
+    }
+    const registry = this.getEffectivePlaybookRegistry();
+    const toLoad = this.pendingPreloadPlaybooks.splice(0, this.pendingPreloadPlaybooks.length);
+    const docs: PlaybookDocument[] = [];
+    for (const name of toLoad) {
+      if (this.loadedPlaybooks.has(name)) continue;
+      const doc = registry.get(name);
+      if (!doc) continue;
+      docs.push(doc);
+    }
+    if (docs.length === 0) {
+      return;
+    }
+
+    const injectedText = docs.map((d) => formatPlaybookContextMessage(d)).join("\n\n");
+    const pbUserMsg: AgentMessage = {
+      role: "user",
+      content: `Preloaded Domain Playbook(s) selected by user quick action:\n\n${injectedText}`,
+      timestamp: Date.now(),
+    };
+    const pbAckMsg: AssistantMessage = {
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: `Loaded domain playbook(s): ${docs.map((d) => d.meta.name).join(", ")}. I will follow these methodology rules while keeping all deterministic SheetLens verification gates enforced.`,
+        },
+      ],
+      api: this.primaryModel.api,
+      provider: this.primaryModel.provider,
+      model: this.primaryModel.id,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: Date.now(),
+    };
+
+    this.agent.state.messages = [...this.agent.state.messages, pbUserMsg, pbAckMsg];
+    for (const doc of docs) {
+      await this.recordPlaybookLoaded(doc, "preload");
+    }
+  }
+
+  private async injectAppliedRecipeIfNeeded(): Promise<void> {
+    if (!this.pendingRecipeContextMessage) {
+      return;
+    }
+    const recipeText = this.pendingRecipeContextMessage;
+    this.pendingRecipeContextMessage = null;
+    const recipeName = this.appliedRecipe?.name ?? this.activeRecipe?.name ?? "active_recipe";
+    const driftSummary = this.appliedRecipeDriftReport?.summary ?? "Schema drift checked.";
+
+    const recipeUserMsg: AgentMessage = {
+      role: "user",
+      content: recipeText,
+      timestamp: Date.now(),
+    };
+    const recipeAckMsg: AssistantMessage = {
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: `Applied Table Recipe '${recipeName}'. ${driftSummary} I will respect confirmed calibers and structural overrides while keeping all deterministic verification gates strictly enforced.`,
+        },
+      ],
+      api: this.primaryModel.api,
+      provider: this.primaryModel.provider,
+      model: this.primaryModel.id,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: Date.now(),
+    };
+    this.agent.state.messages = [...this.agent.state.messages, recipeUserMsg, recipeAckMsg];
+  }
+
   private shouldInvokeCritic(policy: SheetLensVerifyPolicy, isFollowUp = false): boolean {
     if (policy === "always") {
       return true;
@@ -749,7 +1511,10 @@ export class SheetLensRuntime {
     // existing verified figures without normalizing any new tables.
     if (isFollowUp && this.ledger.criticVerdicts.length > 0) {
       const normalizedNew = this.turnToolsCalled.has("normalize_region");
-      const exported = this.turnToolsCalled.has("export_deliverable");
+      const exported =
+        this.turnToolsCalled.has("export_deliverable") ||
+        this.turnToolsCalled.has(GENERATE_REPORT_TOOL_NAME) ||
+        this.turnToolsCalled.has(REVISE_REPORT_TOOL_NAME);
       const queried = this.turnToolsCalled.has("query_canonical");
       if ((exported && !normalizedNew) || (!normalizedNew && !queried)) {
         return false;
@@ -1234,7 +1999,40 @@ export class SheetLensRuntime {
       }
     }
 
+    const extraFeedback: string[] = [];
+
+    if (
+      toolName === "transform_workbook" &&
+      envelope &&
+      (envelope.status === "soft_blocked" ||
+        (envelope.data as Partial<TransformWorkbookData> | undefined)?.post_write_gate?.status === "FAIL")
+    ) {
+      const p = (args ?? {}) as Partial<TransformWorkbookParams>;
+      const data = (envelope.data ?? {}) as Partial<TransformWorkbookData>;
+      const filename = data.filename ?? p.output_filename ?? "derived_workbook.xlsx";
+      const failCount = this.ledger.getWriteGateFailureCount(filename);
+      const retriesRemaining = Math.max(0, this.maxWriteRetries - (failCount - 1));
+      const failLines = (data.post_write_gate?.failures ?? []).map(
+        (f) => `- [${f.check_id}]${f.cells?.length ? ` (${f.cells.slice(0, 6).join(", ")})` : ""}: ${f.message}`,
+      );
+      if (retriesRemaining > 0) {
+        extraFeedback.push(
+          `[Post-Write Gate Auto-Repair Feedback: attempt ${failCount}/${this.maxWriteRetries + 1} FAILED for '${filename}' (${retriesRemaining} retry/retries remaining). Fix every failure below and re-run transform_workbook:]\n${failLines.join("\n")}`,
+        );
+      } else {
+        extraFeedback.push(
+          `[Post-Write Gate Auto-Repair Exhausted: attempt ${failCount}/${this.maxWriteRetries + 1} FAILED for '${filename}' (max_write_retries=${this.maxWriteRetries} reached). Do NOT call transform_workbook again for '${filename}'; disclose the unresolved Post-Write Gate failures honestly in your response.]\n${failLines.join("\n")}`,
+        );
+      }
+    }
+
     if (this.maxTurns >= 6 && this.turnCount >= this.maxTurns - 2) {
+      extraFeedback.push(
+        `[Turn Budget Warning: ${this.turnCount + 1}/${this.maxTurns} turns used. Stop further exploratory calls and write your final answer with ONLY numbers verified via executed queries ([q_XX]). NEVER guess, estimate, or fabricate values for any workbook, sheet, or metric you have not queried—explicitly disclose any unfinished items so the user can continue on the next turn.]`,
+      );
+    }
+
+    if (extraFeedback.length > 0) {
       const existing = (result.content ?? [])
         .filter((c): c is { type: "text"; text: string } => c.type === "text" && typeof c.text === "string")
         .map((c) => c.text)
@@ -1243,7 +2041,7 @@ export class SheetLensRuntime {
         content: [
           {
             type: "text",
-            text: `${existing}\n[Turn Budget Warning: ${this.turnCount + 1}/${this.maxTurns} turns used. Stop further exploratory calls and write your complete, self-contained final answer with all verified numbers and [q_XX] citations on the next turn.]`,
+            text: `${existing}\n${extraFeedback.join("\n")}`,
           },
         ],
       };
@@ -1370,6 +2168,53 @@ export class SheetLensRuntime {
             reason: `${ERROR_CODES.UNKNOWN_QUERY_ID}: html_report references unknown query_id(s): ${unknownIds.join(", ")}. Run query_canonical first.`,
           };
         }
+      }
+      return undefined;
+    }
+
+    // (e) Bounded Post-Write Gate retry cap for transform_workbook
+    if (toolName === "transform_workbook") {
+      const p = (args ?? {}) as Partial<TransformWorkbookParams>;
+      const failCount = this.ledger.getWriteGateFailureCount(p.output_filename);
+      if (failCount > this.maxWriteRetries) {
+        return {
+          block: true,
+          reason: `${ERROR_CODES.WRITE_RETRY_CAP_EXCEEDED}: transform_workbook for '${p.output_filename ?? "derived_workbook.xlsx"}' has exhausted max_write_retries=${this.maxWriteRetries} (${failCount} failed attempts). Stop retrying and report the unresolved Post-Write Gate failures honestly.`,
+        };
+      }
+      return undefined;
+    }
+
+    // (f) Unknown query_id guard for generate_report
+    if (toolName === GENERATE_REPORT_TOOL_NAME) {
+      const p = (args ?? {}) as Partial<GenerateReportParams>;
+      const queryIds = Array.isArray(p.query_ids) ? p.query_ids : [];
+      if (queryIds.length === 0) {
+        return {
+          block: true,
+          reason: `${ERROR_CODES.INVALID_PARAMS}: generate_report requires at least one verified query_id in query_ids[].`,
+        };
+      }
+      const unknownIds = queryIds.filter((qid) => !this.ledger.hasQueryId(qid));
+      if (unknownIds.length > 0) {
+        return {
+          block: true,
+          reason: `${ERROR_CODES.UNKNOWN_QUERY_ID}: generate_report references unknown query_id(s): ${unknownIds.join(", ")}. Run query_canonical first.`,
+        };
+      }
+      return undefined;
+    }
+
+    // (f) Unknown additional_query_ids guard for revise_report
+    if (toolName === REVISE_REPORT_TOOL_NAME) {
+      const p = (args ?? {}) as Partial<ReviseReportParams>;
+      const extraIds = Array.isArray(p.additional_query_ids) ? p.additional_query_ids : [];
+      const unknownIds = extraIds.filter((qid) => !this.ledger.hasQueryId(qid));
+      if (unknownIds.length > 0) {
+        return {
+          block: true,
+          reason: `${ERROR_CODES.UNKNOWN_QUERY_ID}: revise_report references unknown additional_query_id(s): ${unknownIds.join(", ")}. Run query_canonical first.`,
+        };
       }
       return undefined;
     }

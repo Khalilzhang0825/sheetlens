@@ -22,11 +22,18 @@ import {
   type SearchWorkbookData,
   type SearchWorkbookParams,
   type ToolEnvelope,
+  type TransformWorkbookData,
+  type TransformWorkbookParams,
   type UpdatePlanParams,
 } from "../contracts.js";
 import { WorkerError, type WorkerSupervisor } from "../worker/supervisor.js";
 import { ClarificationError, type ClarificationHandler } from "./clarification.js";
 import type { SessionLedger } from "./ledger.js";
+import {
+  createLoadPlaybookTool,
+  type PlaybookDocument,
+  type PlaybookRegistry,
+} from "./playbooks.js";
 
 export const CRITIC_READONLY_TOOLS = [
   "inspect_workbook",
@@ -41,6 +48,10 @@ export interface SheetLensToolDeps {
   clarificationHandler?: ClarificationHandler;
   toolNames?: readonly PrimitiveToolName[];
   includePlanTool?: boolean;
+  includeTransformTool?: boolean;
+  playbookRegistry?: PlaybookRegistry;
+  onPlaybookLoaded?: (doc: PlaybookDocument) => void | Promise<void>;
+  extraTools?: readonly AgentTool<any, SheetLensToolDetails>[];
 }
 
 export interface SheetLensToolDetails {
@@ -69,7 +80,20 @@ function formatEnvelopeForModel(toolName: string, envelope: ToolEnvelope<any>): 
     case "inspect_workbook": {
       if (envelope.status === "ok") {
         const d = envelope.data as InspectWorkbookData;
-        parts.push(`workbook=${d.workbook_name} format=${d.format} complex=${JSON.stringify(d.has_complex_objects)}`);
+        const wbTag = d.workbook_id ? `workbook_id=${d.workbook_id} ` : "";
+        const fastTag = d.fast_path ? " fast_path=true" : "";
+        parts.push(
+          `${wbTag}workbook=${d.workbook_name} format=${d.format}${fastTag} complex=${JSON.stringify(d.has_complex_objects)}`,
+        );
+        if (Array.isArray(d.workbooks) && d.workbooks.length > 1) {
+          const overview = d.workbooks
+            .map(
+              (w) =>
+                `${w.workbook_id}(${w.filename}, sheets=${(w.sheet_names ?? []).length}${w.fast_path ? ", fast_path" : ""})`,
+            )
+            .join("; ");
+          parts.push(`  workbooks=[${overview}]`);
+        }
         for (const s of d.sheets ?? []) {
           const regionStr = (s.regions ?? [])
             .map((r) => `${r.region_id}(${r.range}, headers=${JSON.stringify(r.header_rows ?? [])}, summaries=${(r.summary_rows ?? []).length})`)
@@ -90,9 +114,13 @@ function formatEnvelopeForModel(toolName: string, envelope: ToolEnvelope<any>): 
     case "search_workbook": {
       if (envelope.status === "ok") {
         const d = envelope.data as SearchWorkbookData;
-        parts.push(`total_matches=${d.total_matches} truncated=${d.truncated}`);
+        const wbTag = d.workbook_id ? `workbook_id=${d.workbook_id} ` : "";
+        parts.push(`${wbTag}total_matches=${d.total_matches} truncated=${d.truncated}`);
         for (const m of (d.matches ?? []).slice(0, 30)) {
-          parts.push(`  ${m.sheet}!${m.cell} (${m.match_in}): ${JSON.stringify(m.value)}${m.formula ? ` formula=${m.formula}` : ""} | ${m.row_preview}`);
+          const mWb = m.workbook_id && d.workbook_id === "all" ? `${m.workbook_id}:` : "";
+          parts.push(
+            `  ${mWb}${m.sheet}!${m.cell} (${m.match_in}): ${JSON.stringify(m.value)}${m.formula ? ` formula=${m.formula}` : ""} | ${m.row_preview}`,
+          );
         }
       } else {
         parts.push(JSON.stringify(envelope.data));
@@ -103,8 +131,9 @@ function formatEnvelopeForModel(toolName: string, envelope: ToolEnvelope<any>): 
     case "peek_region": {
       if (envelope.status === "ok") {
         const d = envelope.data as PeekRegionData;
+        const wbTag = d.workbook_id ? `workbook_id=${d.workbook_id} ` : "";
         parts.push(
-          `sheet="${d.sheet}" range=${d.range} rows_returned=${d.rows_returned} truncated=${d.truncated} hazards=${JSON.stringify(d.hazards)}`,
+          `${wbTag}sheet="${d.sheet}" range=${d.range} rows_returned=${d.rows_returned} truncated=${d.truncated} hazards=${JSON.stringify(d.hazards)}`,
         );
         for (const row of d.rows ?? []) {
           const cells = row.cells
@@ -202,6 +231,38 @@ function formatEnvelopeForModel(toolName: string, envelope: ToolEnvelope<any>): 
         parts.push(
           `format=${d.format} artifact_path=${d.artifact_path} table_ids=${JSON.stringify(d.table_ids ?? [])}${d.degraded_reason ? ` degraded=${d.degraded_reason}` : ""}`,
         );
+      } else {
+        parts.push(JSON.stringify(envelope.data));
+      }
+      break;
+    }
+
+    case "transform_workbook": {
+      const d = envelope.data as Partial<TransformWorkbookData>;
+      if (d && d.post_write_gate) {
+        parts.push(
+          `filename=${d.filename ?? ""} mode=${d.write_mode_applied ?? d.write_mode_requested ?? ""} recalc_status=${d.recalc_status ?? ""} gate=${d.post_write_gate.status} formulas=${d.post_write_gate.formula_cells_count ?? 0} errors=${d.post_write_gate.formula_errors_count ?? 0}${d.deliverable_path ? ` deliverable_path=${d.deliverable_path}` : ""}`,
+        );
+        if (d.complex_object_disclosure) {
+          parts.push(`  complex_object_disclosure: ${d.complex_object_disclosure}`);
+        }
+        if (d.workbook_diff?.summary) {
+          parts.push(`  workbook_diff: ${d.workbook_diff.summary}`);
+        }
+        const failures = d.post_write_gate.failures ?? [];
+        if (failures.length > 0) {
+          parts.push(
+            `  post_write_gate_failures:\n    - ${failures
+              .map((f) => `${f.check_id}${f.cells?.length ? `[${f.cells.slice(0, 6).join(",")}]` : ""}: ${f.message}`)
+              .join("\n    - ")}`,
+          );
+        }
+        const warnings = d.post_write_gate.warnings ?? [];
+        if (warnings.length > 0) {
+          parts.push(
+            `  post_write_gate_warnings:\n    - ${warnings.map((w) => `${w.check_id}: ${w.message}`).join("\n    - ")}`,
+          );
+        }
       } else {
         parts.push(JSON.stringify(envelope.data));
       }
@@ -371,6 +432,26 @@ export function createSheetLensTools(deps: SheetLensToolDeps): AgentTool<any, Sh
     },
   };
 
+  const transformWorkbookTool: AgentTool<typeof TOOL_CONTRACT_SCHEMAS.transform_workbook.parameters, SheetLensToolDetails> = {
+    name: "transform_workbook",
+    label: "Transform Workbook",
+    description:
+      "Execute a Python spreadsheet transformation script in an isolated short-lived child subprocess to generate a formula-bearing, publication-formatted Derived Workbook (.xlsx) under deliverables/, enforced by a mandatory tiered Excel Post-Write Gate (verify_xlsx layout hygiene + auto-detected LibreOffice formula recalculation). Original source workbooks are never modified.",
+    parameters: TOOL_CONTRACT_SCHEMAS.transform_workbook.parameters,
+    outputSchema: TOOL_CONTRACT_SCHEMAS.transform_workbook.outputSchema,
+    executionMode: "sequential",
+    execute: async (_toolCallId, params: TransformWorkbookParams, signal) => {
+      const runtimeCtx: RuntimeContext = {
+        allowed_tables: deps.ledger.getAllowedTables(),
+        audit_ledger_snapshot: deps.ledger.buildAuditLedgerSnapshot(),
+      };
+      return runPythonTool(deps, "transform_workbook", params as Record<string, unknown>, runtimeCtx, signal, {
+        output_filename: params.output_filename,
+        write_mode: params.write_mode ?? "clean_rebuild",
+      });
+    },
+  };
+
   const requestClarificationTool: AgentTool<typeof TOOL_CONTRACT_SCHEMAS.request_clarification.parameters, SheetLensToolDetails> = {
     name: "request_clarification",
     label: "Request Clarification",
@@ -426,6 +507,7 @@ export function createSheetLensTools(deps: SheetLensToolDeps): AgentTool<any, Sh
     normalizeRegionTool,
     queryCanonicalTool,
     exportDeliverableTool,
+    transformWorkbookTool,
     requestClarificationTool,
   ];
 
@@ -434,10 +516,24 @@ export function createSheetLensTools(deps: SheetLensToolDeps): AgentTool<any, Sh
         const allow = new Set<string>(deps.toolNames);
         return allTools.filter((t) => allow.has(t.name));
       })()
-    : allTools;
+    : deps.includeTransformTool === false
+      ? allTools.filter((t) => t.name !== "transform_workbook")
+      : allTools;
 
-  if (deps.includePlanTool && !deps.toolNames) {
-    return [...selected, createUpdatePlanTool()];
+  if (!deps.toolNames) {
+    const extras: AgentTool<any, SheetLensToolDetails>[] = [];
+    if (deps.includePlanTool) {
+      extras.push(createUpdatePlanTool());
+    }
+    if (deps.playbookRegistry && deps.playbookRegistry.size > 0) {
+      extras.push(createLoadPlaybookTool(deps.playbookRegistry, deps.onPlaybookLoaded));
+    }
+    if (deps.extraTools && deps.extraTools.length > 0) {
+      extras.push(...deps.extraTools);
+    }
+    if (extras.length > 0) {
+      return [...selected, ...extras];
+    }
   }
   return selected;
 }

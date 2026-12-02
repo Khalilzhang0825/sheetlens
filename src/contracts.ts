@@ -46,6 +46,7 @@ export const TRAP_TOP1_CONCENTRATION = "TRAP_TOP1_CONCENTRATION" as const;
 export const TRAP_WHERE_GHOST_GROUP = "TRAP_WHERE_GHOST_GROUP" as const;
 
 export const NOTICE_CAP_CLAMPED = "NOTICE_CAP_CLAMPED" as const;
+export const GATE_POST_WRITE_XLSX = "G_POST_WRITE_XLSX" as const;
 
 export const PEEK_DEFAULT_ROWS = 25;
 export const PEEK_MAX_ROWS_CAP = 40;
@@ -71,6 +72,7 @@ export const ERROR_CODES = {
   WORKBOOK_NOT_FOUND: "WORKBOOK_NOT_FOUND",
   WORKBOOK_CORRUPT: "WORKBOOK_CORRUPT",
   UNSUPPORTED_FORMAT: "UNSUPPORTED_FORMAT",
+  FILE_TOO_LARGE: "FILE_TOO_LARGE",
   SHEET_NOT_FOUND: "SHEET_NOT_FOUND",
   REGION_NOT_FOUND: "REGION_NOT_FOUND",
   INVALID_RANGE: "INVALID_RANGE",
@@ -82,6 +84,12 @@ export const ERROR_CODES = {
   QUERY_TIMEOUT: "QUERY_TIMEOUT",
   FORMULA_ERROR: "FORMULA_ERROR",
   UNCACHED_FORMULA: "UNCACHED_FORMULA",
+  SANDBOX_VIOLATION: "SANDBOX_VIOLATION",
+  SANDBOX_TIMEOUT: "SANDBOX_TIMEOUT",
+  SANDBOX_MEMORY_LIMIT: "SANDBOX_MEMORY_LIMIT",
+  SANDBOX_SCRIPT_ERROR: "SANDBOX_SCRIPT_ERROR",
+  POST_WRITE_GATE_FAILED: "POST_WRITE_GATE_FAILED",
+  WRITE_RETRY_CAP_EXCEEDED: "WRITE_RETRY_CAP_EXCEEDED",
   // Runtime-level guard codes
   EXPLORE_FIRST_REQUIRED: "EXPLORE_FIRST_REQUIRED",
   CLARIFICATION_PENDING_SIBLING_BLOCKED: "CLARIFICATION_PENDING_SIBLING_BLOCKED",
@@ -99,12 +107,22 @@ export const PRIMITIVE_TOOLS = [
   "normalize_region",
   "query_canonical",
   "export_deliverable",
+  "transform_workbook",
   "request_clarification",
 ] as const;
 
 export type PrimitiveToolName = (typeof PRIMITIVE_TOOLS)[number];
 
-export const INTERNAL_RPCS = ["_viewport_slice", "_ping"] as const;
+export const INTERNAL_RPCS = [
+  "_viewport_slice",
+  "_ping",
+  "_add_workbook",
+  "_remove_workbook",
+  "_list_workbooks",
+  "_promote_workbook",
+  "_workbook_diff",
+  "_reconcile_tables",
+] as const;
 export type InternalRpcName = (typeof INTERNAL_RPCS)[number];
 
 export const RUNTIME_ONLY_TOOLS = new Set<string>(["request_clarification"]);
@@ -201,6 +219,30 @@ export type ProvenanceGranularity = Static<typeof ProvenanceGranularitySchema>;
 
 export const WorkbookFormatSchema = oneOf(["xlsx", "csv"]);
 export type WorkbookFormat = Static<typeof WorkbookFormatSchema>;
+
+export const WorkbookSourceKindSchema = oneOf(["uploaded", "promoted_derived"]);
+export type WorkbookSourceKind = Static<typeof WorkbookSourceKindSchema>;
+
+export const RecalcStatusSchema = oneOf([
+  "recalculated_verified",
+  "static_only_uncached",
+  "no_formulas",
+  "not_applicable",
+]);
+export type RecalcStatus = Static<typeof RecalcStatusSchema>;
+
+export const TransformRecalcStatusSchema = oneOf([
+  "recalculated_verified",
+  "static_only_uncached",
+  "no_formulas",
+]);
+export type TransformRecalcStatus = Static<typeof TransformRecalcStatusSchema>;
+
+export const WriteModeSchema = oneOf(["copy_augment", "clean_rebuild"]);
+export type WriteMode = Static<typeof WriteModeSchema>;
+
+export const PostWriteGateStatusSchema = oneOf(["PASS", "WARN", "FAIL"]);
+export type PostWriteGateStatus = Static<typeof PostWriteGateStatusSchema>;
 
 export const SheetStateSchema = oneOf(["visible", "hidden", "veryHidden"]);
 export type SheetState = Static<typeof SheetStateSchema>;
@@ -347,11 +389,43 @@ export const ComplexObjectsSchema = obj({
 });
 export type ComplexObjects = Static<typeof ComplexObjectsSchema>;
 
+export const WorkbookOverviewItemSchema = obj({
+  workbook_id: str(),
+  filename: str(),
+  format: WorkbookFormatSchema,
+  sha256: str(),
+  sheet_names: opt(arr(str())),
+  row_counts: opt(map(int())),
+  col_counts: opt(map(int())),
+  fast_path: opt(bool()),
+  has_complex_objects: opt(ComplexObjectsSchema),
+  source_kind: opt(WorkbookSourceKindSchema),
+  recalc_status: opt(nullable(RecalcStatusSchema)),
+});
+export type WorkbookOverviewItem = Static<typeof WorkbookOverviewItemSchema>;
+
+export interface WorkbookEntryInfo {
+  workbook_id: string;
+  filename: string;
+  format: WorkbookFormat;
+  sha256: string;
+  sheet_names: string[];
+  row_counts: Record<string, number>;
+  col_counts: Record<string, number>;
+  fast_path: boolean;
+  has_complex_objects: ComplexObjects;
+  source_kind: WorkbookSourceKind;
+  recalc_status?: RecalcStatus | null;
+  path: string;
+  size_bytes: number;
+}
+
 // ---------------------------------------------------------------------------
 // 1. inspect_workbook
 // ---------------------------------------------------------------------------
 
 export const InspectWorkbookParamsSchema = obj({
+  workbook_id: opt(str({ description: "Target workbook_id (defaults to 'wb_01')" })),
   sheets: opt(arr(str())),
 });
 export type InspectWorkbookParams = Static<typeof InspectWorkbookParamsSchema>;
@@ -386,10 +460,13 @@ export const SheetMapSchema = obj({
 export type SheetMap = Static<typeof SheetMapSchema>;
 
 export const InspectWorkbookDataSchema = obj({
+  workbook_id: opt(str()),
   format: WorkbookFormatSchema,
   workbook_name: str(),
   has_complex_objects: ComplexObjectsSchema,
+  fast_path: opt(bool()),
   sheets: arr(SheetMapSchema),
+  workbooks: opt(nullable(arr(WorkbookOverviewItemSchema))),
 });
 export type InspectWorkbookData = Static<typeof InspectWorkbookDataSchema>;
 
@@ -398,6 +475,12 @@ export type InspectWorkbookData = Static<typeof InspectWorkbookDataSchema>;
 // ---------------------------------------------------------------------------
 
 export const SearchWorkbookParamsSchema = obj({
+  workbook_id: opt(
+    str({
+      description:
+        "Target workbook_id (defaults to 'wb_01'; pass 'all' to search across all loaded workbooks)",
+    }),
+  ),
   query: str({ minLength: 1 }),
   mode: opt(oneOf(["substring", "regex"], { default: "substring" })),
   scope: opt(oneOf(["values", "formulas", "comments", "all"], { default: "all" })),
@@ -407,6 +490,7 @@ export const SearchWorkbookParamsSchema = obj({
 export type SearchWorkbookParams = Static<typeof SearchWorkbookParamsSchema>;
 
 export const SearchMatchSchema = obj({
+  workbook_id: opt(str()),
   sheet: str(),
   cell: str(),
   match_in: oneOf(["values", "formulas", "comments"]),
@@ -419,6 +503,7 @@ export const SearchMatchSchema = obj({
 export type SearchMatch = Static<typeof SearchMatchSchema>;
 
 export const SearchWorkbookDataSchema = obj({
+  workbook_id: opt(str()),
   total_matches: int(),
   truncated: bool(),
   matches: arr(SearchMatchSchema),
@@ -430,6 +515,7 @@ export type SearchWorkbookData = Static<typeof SearchWorkbookDataSchema>;
 // ---------------------------------------------------------------------------
 
 export const PeekRegionParamsSchema = obj({
+  workbook_id: opt(str({ description: "Target workbook_id (defaults to 'wb_01')" })),
   sheet: str(),
   range: str({ description: "A1 range, e.g. 'A1:F30'" }),
   max_rows: opt(int({ minimum: 1, default: PEEK_DEFAULT_ROWS, description: "Clamped to 40" })),
@@ -466,6 +552,7 @@ export const RegionHazardsSchema = obj({
 export type RegionHazards = Static<typeof RegionHazardsSchema>;
 
 export const PeekRegionDataSchema = obj({
+  workbook_id: opt(str()),
   sheet: str(),
   requested_range: str(),
   range: str(),
@@ -489,6 +576,7 @@ export const UnpivotSpecSchema = obj({
 export type UnpivotSpec = Static<typeof UnpivotSpecSchema>;
 
 export const NormalizeRegionParamsSchema = obj({
+  workbook_id: opt(str({ description: "Target workbook_id (defaults to 'wb_01')" })),
   sheet: str(),
   region_id: opt(str()),
   data_range: opt(str()),
@@ -545,6 +633,7 @@ export const ReconciliationCheckSchema = obj({
 export type ReconciliationCheck = Static<typeof ReconciliationCheckSchema>;
 
 export const NormalizeRegionDataSchema = obj({
+  workbook_id: opt(str()),
   table_id: str(),
   table_name: str(),
   version: int({ minimum: 1 }),
@@ -581,6 +670,7 @@ export const QueryColumnSchema = obj({
 export type QueryColumn = Static<typeof QueryColumnSchema>;
 
 export const ProvenanceCellGroupSchema = obj({
+  workbook_id: opt(nullable(str())),
   table_id: str(),
   sheet: str(),
   row: int(),
@@ -589,6 +679,7 @@ export const ProvenanceCellGroupSchema = obj({
 export type ProvenanceCellGroup = Static<typeof ProvenanceCellGroupSchema>;
 
 export const ProvenanceRowRangeSchema = obj({
+  workbook_id: opt(nullable(str())),
   table_id: str(),
   sheet: str(),
   group_key: opt(map(JsonScalarSchema)),
@@ -597,6 +688,7 @@ export const ProvenanceRowRangeSchema = obj({
 export type ProvenanceRowRange = Static<typeof ProvenanceRowRangeSchema>;
 
 export const ProvenanceSummaryRowSchema = obj({
+  workbook_id: opt(nullable(str())),
   table_id: str(),
   sheet: str(),
   row: int(),
@@ -607,6 +699,7 @@ export type ProvenanceSummaryRow = Static<typeof ProvenanceSummaryRowSchema>;
 export const ProvenanceSchema = obj({
   granularity: ProvenanceGranularitySchema,
   tables: arr(str()),
+  workbooks: opt(map(str())),
   exact_cells: opt(nullable(arr(ProvenanceCellGroupSchema))),
   group_ranges: opt(nullable(arr(ProvenanceRowRangeSchema))),
   excluded_summary_rows: opt(arr(ProvenanceSummaryRowSchema)),
@@ -701,6 +794,288 @@ export const ExportDeliverableDataSchema = obj({
 export type ExportDeliverableData = Static<typeof ExportDeliverableDataSchema>;
 
 // ---------------------------------------------------------------------------
+// 6b. transform_workbook (isolated-subprocess guarded Excel writer)
+// ---------------------------------------------------------------------------
+
+export const TransformExpectedCheckSchema = obj({
+  name: str({ minLength: 1 }),
+  sheet: str({ minLength: 1 }),
+  cell: str({ minLength: 1, description: "A1 cell coordinate in the Derived Workbook" }),
+  expected_value: opt(nullable(union([num(), str()]))),
+  sql: opt(nullable(str({ description: "Optional read-only DuckDB SQL returning a single scalar checksum" }))),
+  tolerance: opt(num({ minimum: 0, default: 0.01 })),
+});
+export type TransformExpectedCheck = Static<typeof TransformExpectedCheckSchema>;
+
+export const TransformWorkbookParamsSchema = obj({
+  output_filename: str({ minLength: 1, description: "Target .xlsx filename under session deliverables/" }),
+  write_mode: opt(
+    oneOf(["copy_augment", "clean_rebuild"], {
+      default: "clean_rebuild",
+      description:
+        "'copy_augment' copies base_workbook_id when has_complex_objects is all false; 'clean_rebuild' builds a fresh workbook",
+    }),
+  ),
+  base_workbook_id: opt(
+    nullable(str({ description: "Optional source workbook_id to copy when write_mode='copy_augment'" })),
+  ),
+  python_script: str({
+    minLength: 1,
+    description: "Python transformation script executed inside an isolated short-lived child subprocess",
+  }),
+  source_workbook_ids: opt(
+    nullable(arr(str({ description: "Workbook IDs exposed read-only to the script" }))),
+  ),
+  source_table_ids: opt(
+    nullable(arr(str({ description: "Optional Canonical Table IDs exported to Parquet staging files" }))),
+  ),
+  expected_checks: opt(nullable(arr(TransformExpectedCheckSchema))),
+  description: str({ minLength: 1, description: "Concise business description of the Derived Workbook" }),
+});
+export type TransformWorkbookParams = Static<typeof TransformWorkbookParamsSchema>;
+
+export const PostWriteCheckItemSchema = obj({
+  check_id: str(),
+  status: PostWriteGateStatusSchema,
+  message: str(),
+  sheet: opt(nullable(str())),
+  cells: opt(arr(str())),
+  details: opt(map(unknown())),
+});
+export type PostWriteCheckItem = Static<typeof PostWriteCheckItemSchema>;
+
+export const PostWriteGateResultSchema = obj({
+  status: PostWriteGateStatusSchema,
+  checks: opt(arr(PostWriteCheckItemSchema)),
+  failures: opt(arr(PostWriteCheckItemSchema)),
+  warnings: opt(arr(PostWriteCheckItemSchema)),
+  formula_cells_count: opt(int()),
+  formula_errors_count: opt(int()),
+  recalc_engine: opt(oneOf(["libreoffice", "none"])),
+});
+export type PostWriteGateResult = Static<typeof PostWriteGateResultSchema>;
+
+export const SourceCellCoordSchema = obj({
+  workbook_id: opt(str()),
+  sheet: str(),
+  row: int({ minimum: 1 }),
+  cell: opt(nullable(str())),
+});
+export type SourceCellCoord = Static<typeof SourceCellCoordSchema>;
+
+export const ReconciliationSideOnlySampleSchema = obj({
+  key: str(),
+  amount: num(),
+  row_count: int({ minimum: 1 }),
+  coords: opt(arr(SourceCellCoordSchema)),
+});
+export type ReconciliationSideOnlySample = Static<typeof ReconciliationSideOnlySampleSchema>;
+
+export const ReconciliationSideOnlyBucketSchema = obj({
+  count: int(),
+  row_count: int(),
+  total_amount: num(),
+  truncated: bool(),
+  samples: arr(ReconciliationSideOnlySampleSchema),
+});
+export type ReconciliationSideOnlyBucket = Static<typeof ReconciliationSideOnlyBucketSchema>;
+
+export const ReconciliationValueDeltaSampleSchema = obj({
+  key: str(),
+  left_amount: num(),
+  right_amount: num(),
+  delta: num(),
+  left_row_count: opt(int()),
+  right_row_count: opt(int()),
+  left_coords: opt(arr(SourceCellCoordSchema)),
+  right_coords: opt(arr(SourceCellCoordSchema)),
+});
+export type ReconciliationValueDeltaSample = Static<typeof ReconciliationValueDeltaSampleSchema>;
+
+export const ReconciliationValueDeltaBucketSchema = obj({
+  count: int(),
+  net_delta: num(),
+  abs_delta: num(),
+  left_amount: num(),
+  right_amount: num(),
+  truncated: bool(),
+  samples: arr(ReconciliationValueDeltaSampleSchema),
+});
+export type ReconciliationValueDeltaBucket = Static<typeof ReconciliationValueDeltaBucketSchema>;
+
+export const CollisionTypeSchema = oneOf([
+  "format_mismatch",
+  "duplicate_key",
+  "normalized_multi_key",
+]);
+export type CollisionType = Static<typeof CollisionTypeSchema>;
+
+export const ReconciliationKeyCollisionSampleSchema = obj({
+  normalized_key: str(),
+  collision_type: CollisionTypeSchema,
+  left_keys: arr(str()),
+  right_keys: arr(str()),
+  left_amount: num(),
+  right_amount: num(),
+  delta: num(),
+  left_coords: opt(arr(SourceCellCoordSchema)),
+  right_coords: opt(arr(SourceCellCoordSchema)),
+});
+export type ReconciliationKeyCollisionSample = Static<typeof ReconciliationKeyCollisionSampleSchema>;
+
+export const ReconciliationKeyCollisionBucketSchema = obj({
+  count: int(),
+  net_delta: num(),
+  abs_delta: num(),
+  left_amount: num(),
+  right_amount: num(),
+  truncated: bool(),
+  samples: arr(ReconciliationKeyCollisionSampleSchema),
+});
+export type ReconciliationKeyCollisionBucket = Static<typeof ReconciliationKeyCollisionBucketSchema>;
+
+export const ReconciliationBridgeSchema = obj({
+  left_total: num(),
+  right_total: num(),
+  raw_difference: num(),
+  explained_difference: num(),
+  residual: num(),
+  closed: bool(),
+});
+export type ReconciliationBridge = Static<typeof ReconciliationBridgeSchema>;
+
+export const ReconciliationSummaryDataSchema = obj({
+  left_table: str(),
+  right_table: str(),
+  left_key: str(),
+  right_key: str(),
+  left_value: str(),
+  right_value: str(),
+  tolerance: opt(num()),
+  left_row_count: int(),
+  right_row_count: int(),
+  left_distinct_keys: int(),
+  right_distinct_keys: int(),
+  left_total: num(),
+  right_total: num(),
+  raw_difference: num(),
+  matched_exact_count: int(),
+  matched_exact_amount: num(),
+  pre_aggregated_keys_count: opt(int()),
+  left_only: ReconciliationSideOnlyBucketSchema,
+  right_only: ReconciliationSideOnlyBucketSchema,
+  value_delta: ReconciliationValueDeltaBucketSchema,
+  suspected_key_collision: ReconciliationKeyCollisionBucketSchema,
+  bridge: ReconciliationBridgeSchema,
+  summary: opt(str()),
+});
+export type ReconciliationSummaryData = Static<typeof ReconciliationSummaryDataSchema>;
+
+export interface ReconcileTablesParams {
+  left_table: string;
+  right_table: string;
+  left_key: string;
+  right_key: string;
+  left_value: string;
+  right_value: string;
+  tolerance?: number;
+  max_samples?: number;
+}
+
+export const SheetDimensionDeltaSchema = obj({
+  before: int(),
+  after: int(),
+  delta: int(),
+});
+export type SheetDimensionDelta = Static<typeof SheetDimensionDeltaSchema>;
+
+export const FormulaTemplateGroupSchema = obj({
+  pattern: str(),
+  label: str(),
+  count: int({ minimum: 1 }),
+  template: opt(nullable(str())),
+  sample_formula: opt(nullable(str())),
+  sample_cells: opt(arr(str())),
+});
+export type FormulaTemplateGroup = Static<typeof FormulaTemplateGroupSchema>;
+
+export const ChangedCellSampleSchema = obj({
+  sheet: str(),
+  cell: str(),
+  change_type: oneOf(["added", "modified", "removed"]),
+  before: opt(JsonScalarSchema),
+  after: opt(JsonScalarSchema),
+  formula: opt(nullable(str())),
+});
+export type ChangedCellSample = Static<typeof ChangedCellSampleSchema>;
+
+export const CaliberComparisonSchema = obj({
+  label: str(),
+  source_value: opt(nullable(num())),
+  derived_value: opt(nullable(num())),
+  delta: opt(nullable(num())),
+  matched: bool(),
+  source_ref: opt(nullable(str())),
+  derived_ref: opt(nullable(str())),
+  tolerance: opt(num()),
+});
+export type CaliberComparison = Static<typeof CaliberComparisonSchema>;
+
+export const WorkbookDiffStubSchema = obj({
+  status: opt(oneOf(["stub", "computed"])),
+  base_workbook_id: opt(nullable(str())),
+  source_workbook_ids: opt(arr(str())),
+  sheets_added: opt(arr(str())),
+  sheets_removed: opt(arr(str())),
+  sheets_retained: opt(arr(str())),
+  added_sheets: opt(arr(str())),
+  removed_sheets: opt(arr(str())),
+  modified_sheets: opt(arr(str())),
+  output_sheet_rows: opt(map(int())),
+  row_deltas: opt(map(SheetDimensionDeltaSchema)),
+  col_deltas: opt(map(SheetDimensionDeltaSchema)),
+  formula_cells_count: opt(int()),
+  formula_template_groups: opt(arr(FormulaTemplateGroupSchema)),
+  changed_cell_samples: opt(arr(ChangedCellSampleSchema)),
+  changed_cells_total: opt(int()),
+  changed_cells_truncated: opt(bool()),
+  caliber_comparisons: opt(arr(CaliberComparisonSchema)),
+  reconciliation_summary: opt(nullable(ReconciliationSummaryDataSchema)),
+  summary: opt(str()),
+});
+export type WorkbookDiffStub = Static<typeof WorkbookDiffStubSchema>;
+export type WorkbookDiffData = WorkbookDiffStub;
+
+export interface WorkbookDiffParams {
+  filename: string;
+  base_workbook_id?: string;
+  source_workbook_ids?: string[];
+  recompute?: boolean;
+  max_cell_samples?: number;
+  reconciliation?: ReconcileTablesParams;
+}
+
+export const TransformWorkbookDataSchema = obj({
+  deliverable_path: opt(nullable(str())),
+  artifact_path: opt(nullable(str())),
+  filename: str(),
+  description: str(),
+  write_mode_requested: WriteModeSchema,
+  write_mode_applied: WriteModeSchema,
+  base_workbook_id: opt(nullable(str())),
+  source_workbook_ids: opt(arr(str())),
+  exported_tables: opt(arr(str())),
+  post_write_gate: PostWriteGateResultSchema,
+  recalc_status: TransformRecalcStatusSchema,
+  workbook_diff: WorkbookDiffStubSchema,
+  complex_object_disclosure: opt(nullable(str())),
+  source_unmodified: bool(),
+  stdout: opt(str()),
+  stderr: opt(str()),
+});
+export type TransformWorkbookData = Static<typeof TransformWorkbookDataSchema>;
+
+// ---------------------------------------------------------------------------
 // 7. request_clarification (TS Runtime ClarificationHandler, never Python)
 // ---------------------------------------------------------------------------
 
@@ -733,6 +1108,7 @@ export type RequestClarificationData = Static<typeof RequestClarificationDataSch
 // ---------------------------------------------------------------------------
 
 export const ViewportSliceParamsSchema = obj({
+  workbook_id: opt(str({ description: "Target workbook_id (defaults to 'wb_01')" })),
   sheet: str(),
   start_row: int({ minimum: 1 }),
   end_row: int({ minimum: 1 }),
@@ -754,12 +1130,93 @@ export interface ViewportRow {
 }
 
 export interface ViewportSliceData {
+  workbook_id?: string;
   sheet: string;
   start_row: number;
   end_row: number;
   total_rows: number;
   has_more: boolean;
   rows: ViewportRow[];
+}
+
+export interface DeliverableGridParams {
+  filename: string;
+  sheet?: string;
+  offset?: number;
+  limit?: number;
+}
+
+export interface DeliverableGridCell {
+  col: number;
+  coord: string;
+  formula: string | null;
+  cached_value: JsonScalar;
+  display_value: string;
+  is_formula: boolean;
+  number_format: string;
+  recalc_status: RecalcStatus;
+}
+
+export interface DeliverableGridRow {
+  row: number;
+  cells: DeliverableGridCell[];
+}
+
+export interface DeliverableGridData {
+  filename: string;
+  sheets: string[];
+  active_sheet: string;
+  offset: number;
+  limit: number;
+  total_rows: number;
+  has_more: boolean;
+  recalc_status: RecalcStatus;
+  rows: DeliverableGridRow[];
+}
+
+export interface AddWorkbookParams {
+  path: string;
+  workbook_id?: string;
+  filename?: string;
+  max_upload_mb?: number;
+  fast_path_row_threshold?: number;
+}
+
+export interface AddWorkbookData {
+  workbook: WorkbookEntryInfo;
+  workbooks: WorkbookEntryInfo[];
+}
+
+export interface RemoveWorkbookParams {
+  workbook_id: string;
+}
+
+export interface RemoveWorkbookData {
+  removed_workbook_id: string;
+  workbooks: WorkbookEntryInfo[];
+}
+
+export interface ListWorkbooksParams {}
+
+export interface ListWorkbooksData {
+  workbooks: WorkbookEntryInfo[];
+}
+
+export interface PromoteWorkbookParams {
+  artifact_path: string;
+  filename?: string;
+  recalc_status?: RecalcStatus;
+  allow_uncached_formulas?: boolean;
+  max_upload_mb?: number;
+  fast_path_row_threshold?: number;
+}
+
+export interface PromoteWorkbookData {
+  workbook: WorkbookEntryInfo | null;
+  workbooks: WorkbookEntryInfo[];
+  recalc_status: RecalcStatus;
+  uncached_formulas: number;
+  promoted: boolean;
 }
 
 export interface PingParams {}
@@ -781,6 +1238,7 @@ export interface PingData {
   session_dir: string;
   workbook_path: string | null;
   workbook_loaded: boolean;
+  workbooks?: string[];
   duckdb: DuckDBStatus;
   registered_tools: string[];
 }
@@ -790,6 +1248,7 @@ export interface PingData {
 // ---------------------------------------------------------------------------
 
 export interface AuditTableEntry {
+  workbook_id?: string;
   table_id: string;
   table_name: string;
   version: number;
@@ -920,6 +1379,12 @@ export const TOOL_CONTRACT_SCHEMAS = {
     parameters: ExportDeliverableParamsSchema,
     data: ExportDeliverableDataSchema,
     outputSchema: makeToolEnvelopeOutputSchema(ExportDeliverableDataSchema),
+    runtimeOnly: false,
+  },
+  transform_workbook: {
+    parameters: TransformWorkbookParamsSchema,
+    data: TransformWorkbookDataSchema,
+    outputSchema: makeToolEnvelopeOutputSchema(TransformWorkbookDataSchema),
     runtimeOnly: false,
   },
   request_clarification: {

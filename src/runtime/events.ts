@@ -16,6 +16,20 @@ export type StreamDelta =
       isDone: boolean;
     };
 
+export type ReportStage = "outline" | "design_plan" | "drafting" | "verifying";
+
+export interface ReportStageEvent {
+  type: "report_stage";
+  stage: ReportStage;
+  status: "start" | "completed" | "skipped" | "failed";
+  detail?: string;
+  attempt?: number;
+  version?: number;
+  modelId?: string;
+  artifactPath?: string;
+  timestamp: string;
+}
+
 export type SheetLensRuntimeEvent =
   | {
       type: "plan_update";
@@ -52,7 +66,16 @@ export type SheetLensRuntimeEvent =
       autoMemoryBytes: number;
       truncated: boolean;
       timestamp: string;
-    };
+    }
+  | {
+      type: "playbook_loaded";
+      name: string;
+      source: "builtin" | "custom";
+      trigger: "tool" | "preload";
+      version: string;
+      timestamp: string;
+    }
+  | ReportStageEvent;
 
 function extractThinkingBlocksText(message: AssistantMessage | undefined): string {
   if (!message || !Array.isArray(message.content)) return "";

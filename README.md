@@ -1,10 +1,25 @@
-# SheetLens
+# SheetLens v2
 
-**Autonomous Non-1D Dirty-Spreadsheet Investigation & Verifiable Analysis Agent**
+[![License: MIT](https://img.shields.io/badge/License-MIT-stone.svg)](./LICENSE)
+[![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D22-339933.svg)](https://nodejs.org)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg)](https://www.python.org)
+[![Docker Ready](https://img.shields.io/badge/Docker-Single--Container%20BYOK-2496ED.svg)](./docs/DEPLOY_PUBLIC_BYOK.md)
 
-SheetLens is an autonomous dirty-spreadsheet investigation, reconciliation, and verifiable analysis runtime built on [`@earendil-works/pi-agent-core`](https://www.npmjs.com/package/@earendil-works/pi-agent-core) and [`@earendil-works/pi-ai`](https://www.npmjs.com/package/@earendil-works/pi-ai) (TypeScript) paired with a session-scoped persistent **Python 3.12** sheet engine (`python-calamine` + sparse OOXML `iterparse` + `openpyxl` + per-session on-disk **DuckDB** + `sqlglot`).
+**面向真实企业“非一维脏表格”的智能表格工作台（审 · 算 · 改 · 报一体化 — Audit · Compute · Transform · Report）**
 
-It generalizes the **"Protocol-Level Deterministic Guardrails + Clean Baseline Ablation"** (*Boring Harness*) methodology from coding agents to enterprise data and spreadsheet analysis.
+> 把一堆合并表头、隐藏作废行、手算错账、跨单位对账的乱表格直接拖进来，用一句大白话完成**脏表排雷、多表交叉对账、生成带真 Excel 公式的新表、输出断网可看的咨询级 HTML 报告**——支持零服务器成本的 **公开 BYOK 在线站部署**（每位用户自带 API Key，绝不落盘）。
+
+- 🚀 **部署公开 BYOK 在线站（Render / Fly.io / Zeabur / VPS）**：见 [`docs/DEPLOY_PUBLIC_BYOK.md`](./docs/DEPLOY_PUBLIC_BYOK.md)（已内置 [`Dockerfile`](./Dockerfile)、[`docker-compose.yml`](./docker-compose.yml)、[`render.yaml`](./render.yaml)、[`fly.toml`](./fly.toml)）
+- 🛡️ **安全架构与零落盘 BYOK 承诺**：见 [`SECURITY.md`](./SECURITY.md)
+- 🤝 **开源贡献指南**：见 [`CONTRIBUTING.md`](./CONTRIBUTING.md) · [`LICENSE (MIT)`](./LICENSE)
+
+SheetLens v2 upgrades the v1 read-only dirty-spreadsheet auditor into a full **Enterprise Spreadsheet Workbench** built on [`@earendil-works/pi-agent-core`](https://www.npmjs.com/package/@earendil-works/pi-agent-core) + [`@earendil-works/pi-ai`](https://www.npmjs.com/package/@earendil-works/pi-ai) (TypeScript), a **React 19 + Vite + Tailwind** consumer-friendly **Tri-Linked Live Canvas**, and a persistent **Python 3.12** sheet engine (`python-calamine` + sparse OOXML `iterparse` + `openpyxl` + per-session on-disk **DuckDB** + `sqlglot` + isolated-subprocess write sandbox + LibreOffice Headless).
+
+### What Makes SheetLens v2 Different From `Codex / Claude Code + Skills`?
+1. **Tri-Linked Live Canvas**: Click/drag rows or flagged anomalies on the **Source Grid** directly into chat; inspect generated **Derived Workbooks** in an interactive grid with a **Formula + LibreOffice Recalculated Value Inspector**; click any KPI or SVG bar inside the strictly sandboxed **Evidence Report** to jump straight to highlighted detail/excluded-subtotal/hidden rows on the Source Grid; promote verified outputs back into the workspace (`wb_N`).
+2. **Protocol-Enforced Unbypassable Guardrails**: 5 intake gates (`G1`–`G5`), 100k-row DuckDB fast-path OOM protection, isolated short-lived child subprocess `transform_workbook` sandbox, tiered Excel `Post-Write Gate` (`verify_xlsx` + LibreOffice recalculation with honest `recalculated_verified` vs `static_only_uncached` badges), and scale-aware unit-bound HTML verification (`6,700 万` / `0.67 亿` / `23.5%`).
+3. **Recurring-Task Memory (`Table Recipe`) & 4-Bucket Reconciliation**: Save confirmed calibers, structural overrides, column mappings, and 5-token report design plans into portable `recipe.json` files with automatic schema-drift detection on next month's files, plus closed-bridge 4-bucket cross-workbook reconciliation (`left_only`, `right_only`, `value_delta`, `suspected_key_collision`).
+4. **Zero-Setup Single-Container Delivery & Hardened BYOK**: One `docker compose up` bundles Node 22 + Python 3.12 + React SPA + `libreoffice-calc` + `fonts-noto-cjk`, with arbitrary custom `modelId` BYOK (`sessionStorage` tab-only mode + Clear Keys), connect-time `undici` SSRF defense, and `sandbox="allow-scripts"` report isolation.
 
 ---
 
@@ -273,15 +288,57 @@ Use this script to showcase SheetLens's end-to-end guardrails in 2 minutes using
 
 ---
 
-## 6. v0.1.0 Scope & v0.2+ Iteration Roadmap
+## 6. SheetLens v2 Deployment, Track 4 Benchmark & 3-Minute Tri-Linked Live Canvas Demo
 
-### What v0.1.0 Delivers (Current Baseline)
-- **Positioning**: Strictly non-destructive **dirty-spreadsheet inspection, reconciliation, and verifiable analysis** (source workbooks are never modified in place).
-- **Verified Guardrails**: 7 orthogonal primitives, 5 deterministic Verification Gates, layered Analytical Traps, 3-tier Cell Provenance (`row_exact` / `group_compressed` / `query_scoped`), smart zero-prior Independent Critic (`--verify`), zero-CDN Web Evidence Workbench + interactive CLI REPL, and 3 Copy-on-Write deliverables (`clean_csv`/`clean_xlsx`, `annotated_copy`, editorial offline `html_report`).
-- **Measured Evidence**: 44-task 3-Arm (+ Critic) live ablation (`0.0%` silent error rate, `97.7%` provenance accuracy, `73.3%` Open-Ended accuracy).
+### Single-Container Production Docker Deployment (with LibreOffice + `fonts-noto-cjk`)
 
-### Planned v0.2+ Iterations
-- **Audit + Safe Write-Back ("审改一体")**: Generate new formula-bearing business `.xlsx` deliverables (summary sheets, cleaned recalculations, structured templates) directly from verified audit findings without risking original files.
-- **Vertical Domain Templates**: One-click workflows for high-stakes business auditing (engineering/equipment quotation review, monthly financial P&L reconciliation, e-commerce settlement checks).
-- **Key-Value Form Sheet Recognition & Multi-Workbook Reconciliation**: Dedicated handling for KV parameter sheets paired with multi-sheet detail BOMs, plus cross-file reconciliation across separate `.xlsx` uploads.
-- **Provenance Extractor Hygiene**: Strictly exclude `peek_region` summary-row coordinates from detail `cited_rows` when already isolated in `excluded_summary_rows`.
+```bash
+# Build & start the single-container workbench (Node 22 + Python 3.12 uv + React SPA + LibreOffice + Noto CJK)
+docker compose up --build -d
+
+# Verify health tier (recalculated_verified + CJK fonts) and run containerized Chinese .xlsx smoke check
+curl -s http://127.0.0.1:3000/api/health | jq .
+./scripts/docker-smoke-cjk.sh
+```
+
+Local development (without Docker):
+```bash
+npm install && uv sync && npm --prefix web install
+npm run web:build
+npm run web            # Serves React SPA + App-Server on http://127.0.0.1:3456
+npm run eval:track4    # Runs all 16 Track 4 multi-workbook & transform comparison tasks
+```
+
+### Verified Track 4 Results (16-Task Multi-Workbook & Write-Transform Suite)
+
+Full breakdown and failure taxonomy in [`FAILURE_ANALYSIS_V2.md`](./FAILURE_ANALYSIS_V2.md):
+
+| Arm | Tasks | Formula Zero-Error | Target Cell Exactness | `verify_xlsx` Layout Hygiene | Source Zero-Mutation | Complex-Object Disclosure |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bare `run_python` | 16 | 75.0% | 31.3% | 62.5% | 75.0% | 75.0% |
+| **SheetLens v2** | **16** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** |
+
+### Hell-Mode 3-Workbook Full-Chain & Vague-Prompt Stress Test (`eval/stress-test/`)
+
+Reproducible 8-trap dirty suite ([`build_hell_fixtures.py`](./eval/stress-test/build_hell_fixtures.py): 3-row merged headers, hidden 500-万 voided row, manual +18.5-万 subtotal error, `#DIV/0!`, dirty text cost, same-sheet rebate subtable, 10,000× `万元` vs `元` ERP unit mismatch, leading-zero `00102`↔`102` collisions, and CSV budget targets):
+- **Vague 1-Sentence Prompt (`"帮我看看这三张表有什么问题，对一下账，算算完成得怎么样"`, zero Playbook hints, live `deepseek-chat`)**: completed in **41s (16 turns)** with **11 / 11 (100%)** exact Ground-Truth match, proactive 3-option HITL caliber clarification, **17 clickable `[q_XX]` badges**, and **Independent Critic `PASS` on attempt #1**.
+- **Full-Chain Deliverables**: generated 3-sheet **51-formula** Derived Workbook (`0` errors, `100%` SHA-256 source zero-mutation) + **100% offline** executive HTML report (`sandbox="allow-scripts"`, `66` `data-query-ref` bindings, 0-baseline SVG charts) + portable `recipe.json` + one-click `bundle.zip`.
+
+### Hosting a Public BYOK Online Site
+
+See [`docs/DEPLOY_PUBLIC_BYOK.md`](./docs/DEPLOY_PUBLIC_BYOK.md) for zero-LLM-cost public deployment on **Render** (`render.yaml`), **Fly.io** (`fly.toml`), **Railway / Zeabur**, or **VPS + Docker Compose + Nginx**. Leave server-side API keys empty so every visitor configures their own key in the browser (stored in `sessionStorage` by default, never persisted or logged on the server).
+
+### 3-Minute Tri-Linked Live Canvas Demo Script (v2.0)
+
+1. **0:00–0:35 — Zero-Setup BYOK & Multi-Workbook Workspace**:
+   - Open `http://127.0.0.1:3000` (Docker) or `http://127.0.0.1:3456` (local), open **Settings**, pick a preset (`DeepSeek` / `OpenAI` / `Anthropic` / `Custom OpenAI-Compatible`), enter any custom `modelId`, choose `sessionStorage` (tab-only), and click **测试连通** (SSRF-hardened).
+   - Drag and drop two dirty workbooks (e.g. `eval/transform/fixtures/t4_13/left.xlsx` and `right.xlsx`) into the left **Workbook Workspace** (`wb_01`, `wb_02`).
+2. **0:35–1:15 — Grid-to-Chat Selection & 4-Bucket Reconciliation**:
+   - Switch to Right Tab 1 (`源表网格`), drag across suspicious rows or click a flagged anomaly cell, and click the floating **`询问选区` / `核对此异常`** pill to insert exact coordinates into the composer; click the **`交叉对账`** Playbook chip (`reconciliation-check` loads on demand).
+   - Watch SheetLens normalize both workbooks into unified DuckDB (`__src_workbook`), compute the closed-bridge **4-Bucket Reconciliation Summary** (`左表独有` / `右表独有` / `数值差异` / `疑似键格式碰撞` catching `"00102"` vs `"102"`), and generate `《双向对账底稿.xlsx》` inside the isolated subprocess sandbox.
+3. **1:15–2:05 — Derived Workbook Live Grid, Formula Inspector & Promote to Workspace**:
+   - Open Right Tab 2 (`成品表与差异`): inspect the live online grid of `《双向对账底稿.xlsx》`, click any `fx` formula cell to view the raw formula (`=SUM(...)` / `=B2-B3`), cached recalculated value, and honest badge (`recalculated_verified` green in Docker vs `static_only_uncached` amber warning when LibreOffice is absent).
+   - Click any row in the **4-Bucket Reconciliation Summary** to jump directly to the offending source row in Tab 1, or click **Promote to Workspace (`wb_03`)** for chained follow-up analysis.
+4. **2:05–3:00 — Outline-First Isolated Report Designer, Tri-Linked Provenance & Periodic Recipe Replay**:
+   - Click the **`定制分析报告`** chip: approve the 3-second **Outline & Visual Plan**, watch the isolated **Report Designer** generate a 100% offline HTML **Evidence Report** verified by scale-aware `post_write_html.py` (`6,700 万` / `0.67 亿` / `23.5%`).
+   - In Right Tab 3 (`报告预览`, strictly `sandbox="allow-scripts"`), click any KPI or SVG chart bar to jump straight to highlighted detail/subtotal/hidden rows on Tab 1; ask for a surgical title/palette tweak (`revise_report` → `v2`), test one-click rollback to `v1`, export a chart PNG, click **保存为周期模板 (`recipe.json`)** in the left rail (to replay on next month's files with schema-drift detection), and download the one-click **`.zip` Deliverable Bundle**.

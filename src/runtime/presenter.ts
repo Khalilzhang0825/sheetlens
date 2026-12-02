@@ -1,6 +1,7 @@
 import {
   GATE_FORMULA_FIDELITY,
   GATE_HIDDEN_FILTER,
+  GATE_POST_WRITE_XLSX,
   GATE_STRUCTURE,
   GATE_SUMMARY_RECONCILIATION,
   GATE_UNIT_SCALE,
@@ -23,6 +24,7 @@ import {
   type RequestClarificationData,
   type SearchWorkbookData,
   type ToolEnvelope,
+  type TransformWorkbookData,
 } from "../contracts.js";
 
 export type PresenterLocale = "zh-CN" | "en-US";
@@ -165,6 +167,12 @@ const TOOL_META: Record<
     category: "export",
     icon: "file-export",
   },
+  transform_workbook: {
+    zhTitle: "隔离沙箱生成衍生工作簿",
+    enTitle: "Transform workbook (sandboxed)",
+    category: "export",
+    icon: "file-spreadsheet",
+  },
   request_clarification: {
     zhTitle: "请求业务口径确认",
     enTitle: "Request clarification",
@@ -241,6 +249,12 @@ export function presentToolStart(
       const fmt = typeof a.format === "string" ? a.format : "deliverable";
       const out = typeof a.output_name === "string" ? a.output_name : "";
       subtitle = out ? `${fmt} (${out})` : fmt;
+      break;
+    }
+    case "transform_workbook": {
+      const out = typeof a.output_filename === "string" ? a.output_filename : "derived.xlsx";
+      const mode = typeof a.write_mode === "string" ? a.write_mode : "clean_rebuild";
+      subtitle = `${out} (${mode})`;
       break;
     }
     case "request_clarification": {
@@ -508,6 +522,24 @@ export function presentToolEnd(
       };
     }
 
+    case "transform_workbook": {
+      const d = envelope.data as Partial<TransformWorkbookData>;
+      const gateStatus = d.post_write_gate?.status ?? "WARN";
+      const recalc = d.recalc_status ?? "no_formulas";
+      metrics.unshift(
+        { label: loc === "zh-CN" ? "写后门禁" : "Post-Write Gate", value: gateStatus },
+        { label: loc === "zh-CN" ? "重算状态" : "Recalc", value: recalc },
+      );
+      return {
+        title,
+        summaryBadge:
+          loc === "zh-CN"
+            ? `${d.filename ?? "衍生表"} · 门禁 ${gateStatus} · ${recalc}`
+            : `${d.filename ?? "derived.xlsx"} · Gate ${gateStatus} · ${recalc}`,
+        metrics,
+      };
+    }
+
     case "request_clarification": {
       const d = envelope.data as RequestClarificationData;
       metrics.unshift(
@@ -547,6 +579,7 @@ const GATE_TRAP_LABELS: Record<string, { zh: string; en: string }> = {
   [TRAP_SMALL_BASE]: { zh: "分析陷阱：小基数比例（N < 30）", en: "Trap: Small-Base Rate (N < 30)" },
   [TRAP_TOP1_CONCENTRATION]: { zh: "分析陷阱：头部集中度过高（> 60%）", en: "Trap: High Top-1 Concentration (> 60%)" },
   [NOTICE_CAP_CLAMPED]: { zh: "系统提示：返回行数已按安全上限截断", en: "Notice: Output Clamped to Safe Cap" },
+  [GATE_POST_WRITE_XLSX]: { zh: "写后门禁：衍生工作簿版式与公式校验", en: "Post-Write Gate: Derived Workbook Layout & Formula Verification" },
 };
 
 const SEVERITY_LABELS: Record<string, { zh: string; en: string }> = {

@@ -23,6 +23,7 @@ def ping(params: PingParams, ctx: SessionContext, runtime: RuntimeContext):
             session_dir=str(ctx.session_dir),
             workbook_path=str(ctx.workbook_path) if ctx.workbook_path else None,
             workbook_loaded=ctx.workbook_loaded,
+            workbooks=ctx.workbook_ids(),
             duckdb=DuckDBStatus(
                 path=str(db.path),
                 attached=True,

@@ -180,11 +180,33 @@ export function appendAgentEventToTrace(
 
 const TRACE_REPLAY_CSS = `
 .sl-trace-panel {
-  background: #FFFFFF;
-  border: 2px solid #0072B2;
+  background: #FAFAF9;
+  border: 1px solid #E7E5E4;
   border-radius: 10px;
-  padding: 22px 26px;
-  margin-top: 24px;
+  padding: 12px 16px;
+  margin-top: 28px;
+  font-size: 13px;
+}
+.sl-trace-drawer > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  color: #57534E;
+  user-select: none;
+}
+.sl-trace-drawer > summary::-webkit-details-marker {
+  display: none;
+}
+.sl-trace-drawer[open] > summary {
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #E7E5E4;
+}
+@media print {
+  #sl-trace-replay { display: none !important; }
 }
 .sl-trace-controls {
   display: flex;
@@ -346,17 +368,18 @@ export function renderTraceReplaySectionHtml(traceEvents: readonly TraceReplayEv
 
   return [
     `<section id="sl-trace-replay" class="sl-trace-panel" data-trace-replay="true" data-trace-event-count="${traceEvents.length}">`,
-    `<h2>Interactive Autonomous Investigation Trace Replay</h2>`,
-    `<p class="sl-subtitle">Offline portable session trace replay (M4 Schedule Valve — 100% self-contained, zero CDN).</p>`,
+    `<details class="sl-trace-drawer">`,
+    `<summary><span>技术核验轨迹（共 ${stepNum} 步 · 默认折叠，供审计复核）</span><span class="sl-tag">展开 ▾</span></summary>`,
     `<div class="sl-trace-controls">`,
-    `<button type="button" class="sl-trace-btn" onclick="window.stepSheetLensTrace(0)">Replay From Step 1</button>`,
-    `<button type="button" class="sl-trace-btn sl-secondary" onclick="window.stepSheetLensTrace(-1)">Prev Step</button>`,
-    `<button type="button" class="sl-trace-btn" onclick="window.stepSheetLensTrace(1)">Next Step</button>`,
-    `<button type="button" class="sl-trace-btn sl-secondary" onclick="window.toggleSheetLensTraceAll(true)">Expand All</button>`,
-    `<button type="button" class="sl-trace-btn sl-secondary" onclick="window.toggleSheetLensTraceAll(false)">Collapse All</button>`,
-    `<span id="sl-trace-step-counter" class="sl-tag">Showing all ${stepNum} steps</span>`,
+    `<button type="button" class="sl-trace-btn" onclick="window.stepSheetLensTrace(0)">从第 1 步回放</button>`,
+    `<button type="button" class="sl-trace-btn sl-secondary" onclick="window.stepSheetLensTrace(-1)">上一步</button>`,
+    `<button type="button" class="sl-trace-btn" onclick="window.stepSheetLensTrace(1)">下一步</button>`,
+    `<button type="button" class="sl-trace-btn sl-secondary" onclick="window.toggleSheetLensTraceAll(true)">全部展开</button>`,
+    `<button type="button" class="sl-trace-btn sl-secondary" onclick="window.toggleSheetLensTraceAll(false)">全部收起</button>`,
+    `<span id="sl-trace-step-counter" class="sl-tag">共 ${stepNum} 步</span>`,
     `</div>`,
     `<div class="sl-trace-step-list">${itemsHtml.join("\n")}</div>`,
+    `</details>`,
     `<script id="sl-trace-replay-data" type="application/json">${safeJson}</script>`,
     `<script>${TRACE_REPLAY_JS}</script>`,
     `</section>`,
