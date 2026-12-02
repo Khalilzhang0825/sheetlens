@@ -7,11 +7,20 @@
 
 **面向真实企业“非一维脏表格”的智能表格工作台（审 · 算 · 改 · 报一体化 — Audit · Compute · Transform · Report）**
 
-> 把一堆合并表头、隐藏作废行、手算错账、跨单位对账的乱表格直接拖进来，用一句大白话完成**脏表排雷、多表交叉对账、生成带真 Excel 公式的新表、输出断网可看的咨询级 HTML 报告**——支持零服务器成本的 **公开 BYOK 在线站部署**（每位用户自带 API Key，绝不落盘）。
+> 把一堆合并表头、隐藏作废行、手算错账、跨单位对账的乱表格直接拖进来，用一句大白话完成**脏表排雷、多表交叉对账、生成带真 Excel 公式的新表、输出断网可看的咨询级 HTML 报告**——支持零服务器成本的 **公开 BYOK 在线站部署**（每位用户自带 API Key，绝不落盘，多访客匿名隔离）。
 
-- 🚀 **部署公开 BYOK 在线站（Render / Fly.io / Zeabur / VPS）**：见 [`docs/DEPLOY_PUBLIC_BYOK.md`](./docs/DEPLOY_PUBLIC_BYOK.md)（已内置 [`Dockerfile`](./Dockerfile)、[`docker-compose.yml`](./docker-compose.yml)、[`render.yaml`](./render.yaml)、[`fly.toml`](./fly.toml)）
-- 🛡️ **安全架构与零落盘 BYOK 承诺**：见 [`SECURITY.md`](./SECURITY.md)
-- 🤝 **开源贡献指南**：见 [`CONTRIBUTING.md`](./CONTRIBUTING.md) · [`LICENSE (MIT)`](./LICENSE)
+### 🎯 4 种使用方式，按需任选（Choose Your Mode）
+
+| 使用方式 | 适用人群 | 数据位置 | 启动 / 入口 |
+| --- | --- | --- | --- |
+| **1. 🇨🇳 国内免 VPN 在线体验（魔搭 ModelScope 创空间）** | 国内朋友、运营/财务直接尝鲜，零安装 | 访客隔离云端（Key 仅存浏览器，关页即焚） | 即将上线 · 1 命令部署见 [`deploy/modelscope/README.md`](./deploy/modelscope/README.md) & [`docs/DEPLOY_PUBLIC_BYOK.md`](./docs/DEPLOY_PUBLIC_BYOK.md) |
+| **2. 🌍 海外免费在线体验（Hugging Face Spaces）** | 全球开发者、海外访客（免费 2 核 16GB + LibreOffice） | 访客隔离云端（Key 仅存浏览器，关页即焚） | 即将上线 · 1 命令部署见 [`deploy/huggingface/README.md`](./deploy/huggingface/README.md) & [`scripts/deploy-space.sh`](./scripts/deploy-space.sh) |
+| **3. 💻 本地桌面端应用（数据 100% 不出本机）** | 企业财务/敏感数据岗位，完全免 VPN | **100% 本地硬盘**（`~/.sheetlens/sessions`） | 下载仓库后 **macOS 双击 [`Start-SheetLens.command`](./Start-SheetLens.command)** / **Windows 双击 [`Start-SheetLens.bat`](./Start-SheetLens.bat)**，或运行 `npm run desktop`（独立无边框桌面窗口启动） |
+| **4. 🐳 Docker 一键自托管 / 开发者源码模式** | 团队内网部署、二次开发、CLI 批处理 | 自有服务器 / 本机 | `docker compose up --build -d`（自带 LibreOffice + Noto 中文字体），或 `npm run web` / `npm run cli` |
+
+- 🚀 **在线站部署总指南（ModelScope / Hugging Face / Render / Fly.io / VPS）**：[`docs/DEPLOY_PUBLIC_BYOK.md`](./docs/DEPLOY_PUBLIC_BYOK.md)
+- 🛡️ **安全架构、访客隔离与零落盘 BYOK 承诺**：[`SECURITY.md`](./SECURITY.md)
+- 🤝 **开源贡献指南**：[`CONTRIBUTING.md`](./CONTRIBUTING.md) · [`LICENSE (MIT)`](./LICENSE)
 
 SheetLens v2 upgrades the v1 read-only dirty-spreadsheet auditor into a full **Enterprise Spreadsheet Workbench** built on [`@earendil-works/pi-agent-core`](https://www.npmjs.com/package/@earendil-works/pi-agent-core) + [`@earendil-works/pi-ai`](https://www.npmjs.com/package/@earendil-works/pi-ai) (TypeScript), a **React 19 + Vite + Tailwind** consumer-friendly **Tri-Linked Live Canvas**, and a persistent **Python 3.12** sheet engine (`python-calamine` + sparse OOXML `iterparse` + `openpyxl` + per-session on-disk **DuckDB** + `sqlglot` + isolated-subprocess write sandbox + LibreOffice Headless).
 

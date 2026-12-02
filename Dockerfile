@@ -26,7 +26,6 @@ ENV DEBIAN_FRONTEND=noninteractive \
     NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3000 \
-    SHEETLENS_PORT=3000 \
     SHEETLENS_SESSIONS_DIR=/data/sessions \
     SHEETLENS_ALLOW_PRIVATE_BASE_URL=false \
     UV_PYTHON_INSTALL_DIR=/opt/uv-python \
@@ -78,6 +77,6 @@ USER sheetlens
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:3000/api/health | grep -q '"status":"ok"' || exit 1
+  CMD curl -fsS "http://127.0.0.1:${PORT:-3000}/api/health" | grep -q '"status":"ok"' || exit 1
 
 CMD ["npx", "--no-install", "tsx", "src/web/server.ts"]

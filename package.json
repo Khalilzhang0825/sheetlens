@@ -10,6 +10,7 @@
     "eval": "tsx src/eval/cli.ts",
     "eval:track4": "tsx src/eval/track4-cli.ts",
     "web": "tsx src/web/server.ts",
+    "desktop": "node scripts/launch-desktop.mjs",
     "web:dev": "npm --prefix web run dev",
     "web:build": "npm --prefix web run build",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",

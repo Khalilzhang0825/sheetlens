@@ -1401,7 +1401,7 @@ const isMainModule =
 
 if (isMainModule) {
   loadDotEnvIfPresent();
-  const port = Number(process.env.SHEETLENS_PORT || process.env.PORT || 3456);
+  const port = Number(process.env.PORT || process.env.SHEETLENS_PORT || 3456);
   const host = process.env.HOST || "127.0.0.1";
   const sessionsDir = process.env.SHEETLENS_SESSIONS_DIR?.trim() || undefined;
   const instance = await createWebServer({

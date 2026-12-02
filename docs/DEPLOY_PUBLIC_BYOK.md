@@ -16,6 +16,26 @@ SheetLens v2 原生支持 **零服务器模型费用的公开 BYOK（Bring Your 
 
 ---
 
+## 方式零（最推荐零成本）：魔搭社区 ModelScope 创空间（国内免 VPN） & Hugging Face Spaces（海外 16GB 免费）
+
+仓库已内置两个平台的专用 Docker Space 配置与一键同步脚本 [`scripts/deploy-space.sh`](../scripts/deploy-space.sh)：
+
+### 🇨🇳 魔搭社区 ModelScope 创空间（中国大陆免梯子直连）
+1. 登录 [魔搭社区创空间](https://modelscope.cn/studios) → 点击 **创建创空间** → SDK 选择 **Docker**，端口填 `3000`；
+2. 拿到创空间 Git 地址后，在本地项目根目录执行 1 条命令即可自动打包推送：
+   ```bash
+   ./scripts/deploy-space.sh modelscope https://www.modelscope.cn/studios/<你的用户名>/sheetlens.git
+   ```
+
+### 🌍 Hugging Face Spaces（免费 2 核 16GB 内存，免信用卡）
+1. 登录 [Hugging Face New Space](https://huggingface.co/new-space) → Space SDK 选择 **Docker (Blank)** → 硬件选择 **CPU Basic (Free, 16GB RAM)**；
+2. 在本地项目根目录执行 1 条命令即可自动附带 [`deploy/huggingface/README.md`](../deploy/huggingface/README.md)（含 `sdk: docker`、`app_port: 3000`）推送构建：
+   ```bash
+   ./scripts/deploy-space.sh huggingface https://huggingface.co/spaces/<你的用户名>/sheetlens
+   ```
+
+---
+
 ## 方式一：Render 一键 Blueprint 部署（最省心，自带 HTTPS）
 
 仓库根目录已内置 [`render.yaml`](../render.yaml)：
