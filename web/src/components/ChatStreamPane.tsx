@@ -604,9 +604,12 @@ export function ChatStreamPane({
                   {locale === "zh" ? "需要你确认一下方案" : "Please confirm before continuing"}
                 </span>
               </div>
-              <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-stone-800">
-                {pendingClarification.summary_with_findings}
-              </p>
+              <div className="mt-2 text-stone-800">
+                <RichMarkdown
+                  text={pendingClarification.summary_with_findings}
+                  onJumpQuery={onJumpQuery}
+                />
+              </div>
               <div className="mt-3 space-y-2">
                 {pendingClarification.options.map((opt) => {
                   const isSelected =
