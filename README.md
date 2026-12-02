@@ -1,8 +1,19 @@
 # SheetLens v2
 
-**Enterprise Spreadsheet Intelligent Workbench (审 · 算 · 改 · 报一体化 — Audit · Compute · Transform · Report)**
+[![License: MIT](https://img.shields.io/badge/License-MIT-stone.svg)](./LICENSE)
+[![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D22-339933.svg)](https://nodejs.org)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg)](https://www.python.org)
+[![Docker Ready](https://img.shields.io/badge/Docker-Single--Container%20BYOK-2496ED.svg)](./docs/DEPLOY_PUBLIC_BYOK.md)
 
-SheetLens v2 upgrades the v1 read-only dirty-spreadsheet auditor into a full **Enterprise Spreadsheet Workbench** built on [`@earendil-works/pi-agent-core`](https://www.npmjs.com/package/@earendil-works/pi-agent-core) + [`@earendil-works/pi-ai`](https://www.npmjs.com/package/@earendil-works/pi-ai) (TypeScript), a **React 19 + Vite + Tailwind** three-pane **Tri-Linked Live Canvas**, and a persistent **Python 3.12** sheet engine (`python-calamine` + sparse OOXML `iterparse` + `openpyxl` + per-session on-disk **DuckDB** + `sqlglot` + isolated-subprocess write sandbox + LibreOffice Headless).
+**面向真实企业“非一维脏表格”的智能表格工作台（审 · 算 · 改 · 报一体化 — Audit · Compute · Transform · Report）**
+
+> 把一堆合并表头、隐藏作废行、手算错账、跨单位对账的乱表格直接拖进来，用一句大白话完成**脏表排雷、多表交叉对账、生成带真 Excel 公式的新表、输出断网可看的咨询级 HTML 报告**——支持零服务器成本的 **公开 BYOK 在线站部署**（每位用户自带 API Key，绝不落盘）。
+
+- 🚀 **部署公开 BYOK 在线站（Render / Fly.io / Zeabur / VPS）**：见 [`docs/DEPLOY_PUBLIC_BYOK.md`](./docs/DEPLOY_PUBLIC_BYOK.md)（已内置 [`Dockerfile`](./Dockerfile)、[`docker-compose.yml`](./docker-compose.yml)、[`render.yaml`](./render.yaml)、[`fly.toml`](./fly.toml)）
+- 🛡️ **安全架构与零落盘 BYOK 承诺**：见 [`SECURITY.md`](./SECURITY.md)
+- 🤝 **开源贡献指南**：见 [`CONTRIBUTING.md`](./CONTRIBUTING.md) · [`LICENSE (MIT)`](./LICENSE)
+
+SheetLens v2 upgrades the v1 read-only dirty-spreadsheet auditor into a full **Enterprise Spreadsheet Workbench** built on [`@earendil-works/pi-agent-core`](https://www.npmjs.com/package/@earendil-works/pi-agent-core) + [`@earendil-works/pi-ai`](https://www.npmjs.com/package/@earendil-works/pi-ai) (TypeScript), a **React 19 + Vite + Tailwind** consumer-friendly **Tri-Linked Live Canvas**, and a persistent **Python 3.12** sheet engine (`python-calamine` + sparse OOXML `iterparse` + `openpyxl` + per-session on-disk **DuckDB** + `sqlglot` + isolated-subprocess write sandbox + LibreOffice Headless).
 
 ### What Makes SheetLens v2 Different From `Codex / Claude Code + Skills`?
 1. **Tri-Linked Live Canvas**: Click/drag rows or flagged anomalies on the **Source Grid** directly into chat; inspect generated **Derived Workbooks** in an interactive grid with a **Formula + LibreOffice Recalculated Value Inspector**; click any KPI or SVG bar inside the strictly sandboxed **Evidence Report** to jump straight to highlighted detail/excluded-subtotal/hidden rows on the Source Grid; promote verified outputs back into the workspace (`wb_N`).
@@ -306,6 +317,16 @@ Full breakdown and failure taxonomy in [`FAILURE_ANALYSIS_V2.md`](./FAILURE_ANAL
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Bare `run_python` | 16 | 75.0% | 31.3% | 62.5% | 75.0% | 75.0% |
 | **SheetLens v2** | **16** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** |
+
+### Hell-Mode 3-Workbook Full-Chain & Vague-Prompt Stress Test (`eval/stress-test/`)
+
+Reproducible 8-trap dirty suite ([`build_hell_fixtures.py`](./eval/stress-test/build_hell_fixtures.py): 3-row merged headers, hidden 500-万 voided row, manual +18.5-万 subtotal error, `#DIV/0!`, dirty text cost, same-sheet rebate subtable, 10,000× `万元` vs `元` ERP unit mismatch, leading-zero `00102`↔`102` collisions, and CSV budget targets):
+- **Vague 1-Sentence Prompt (`"帮我看看这三张表有什么问题，对一下账，算算完成得怎么样"`, zero Playbook hints, live `deepseek-chat`)**: completed in **41s (16 turns)** with **11 / 11 (100%)** exact Ground-Truth match, proactive 3-option HITL caliber clarification, **17 clickable `[q_XX]` badges**, and **Independent Critic `PASS` on attempt #1**.
+- **Full-Chain Deliverables**: generated 3-sheet **51-formula** Derived Workbook (`0` errors, `100%` SHA-256 source zero-mutation) + **100% offline** executive HTML report (`sandbox="allow-scripts"`, `66` `data-query-ref` bindings, 0-baseline SVG charts) + portable `recipe.json` + one-click `bundle.zip`.
+
+### Hosting a Public BYOK Online Site
+
+See [`docs/DEPLOY_PUBLIC_BYOK.md`](./docs/DEPLOY_PUBLIC_BYOK.md) for zero-LLM-cost public deployment on **Render** (`render.yaml`), **Fly.io** (`fly.toml`), **Railway / Zeabur**, or **VPS + Docker Compose + Nginx**. Leave server-side API keys empty so every visitor configures their own key in the browser (stored in `sessionStorage` by default, never persisted or logged on the server).
 
 ### 3-Minute Tri-Linked Live Canvas Demo Script (v2.0)
 

@@ -15,4 +15,6 @@ __pycache__/
 .agents/
 .claude/
 eval-out/
+out/
+eval/stress-test/demo-outputs/
 .DS_Store
